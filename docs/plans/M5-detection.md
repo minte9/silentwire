@@ -171,6 +171,20 @@ None.
 - DET-003 does not know firewall rules; a flagged listener may still be blocked.
 - DET-004's port list and DET-005's threshold are fixed.
 - Findings are not stored; a short-lived connection's flag disappears with it.
+- DET-004 (and DET-005) also apply to **incoming** connections: for a connection to a
+  local server, the remote port is the client's temporary port, so e.g. an SSH or xrdp
+  session from a public address is flagged Info. FR-003 says "established connection";
+  a clarification is requested from the Product Owner.
+- DET-002 cannot tell a deleted file from an existing file whose name literally ends in
+  " (deleted)", and it also fires for long-running programs whose file was replaced by
+  a package upgrade (a frequent, legitimate case).
+- Evasion is easy for code designed to avoid these rules: starting a payload through
+  the dynamic loader or an interpreter (`python3 /tmp/x.py`), `LD_PRELOAD`, running from
+  other user-writable places (e.g. `/run/user/<uid>`), splitting connections across
+  processes (DET-005 counts per process), leaving connections half-open (only
+  established connections count), or relaying through a local proxy (DET-004).
+- An executable path longer than the kernel's limit (4096 bytes) cannot be read and is
+  unknown.
 
 ## 10. Implementation Notes
 
@@ -182,6 +196,20 @@ None.
 - The probe shows rule IDs in a FLAGS column (`-` if none).
 - On the reference machine (2026-11-27): 15 connections flagged, all DET-003 (Docker,
   xrdp, MySQL and other listeners on all interfaces); no DET-004 findings.
+
+### After the reviews
+
+- The executable link is read as raw bytes, so paths with invalid UTF-8 are kept
+  (replacement characters) and still checked by DET-001/DET-002.
+- DET-003 also flags `::ffff:0.0.0.0` listeners (IPv4-mapped "all interfaces").
+- Explanations are escaped in the core (names via `display_name`, backticks escaped,
+  paths shortened to 256 characters), so values cannot imitate SilentWire's own text;
+  the view no longer escapes them a second time. DET-003/DET-004 name up to three
+  observed processes ("Processes … and N more").
+- Executable paths are shared per process (`Arc<str>`); the FLAG hover lists at most
+  10 findings.
+- The leftover of the old FR-003 draft in `REQUIREMENTS.md` (an editing error during
+  the FR-003 update) was removed; no requirement content changed.
 
 ## 11. Decisions Requiring Approval
 

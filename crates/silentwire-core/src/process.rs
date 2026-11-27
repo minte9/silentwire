@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -227,8 +228,7 @@ fn try_scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> io::Resu
         // protected process) leaves it unknown and does not affect attribution.
         let exe = fs
             .read_link(&dir.join("exe"))
-            .ok()
-            .and_then(|target| target.to_str().map(parse_exe_link))
+            .map(|target| parse_exe_link(target.as_os_str().as_bytes()))
             .unwrap_or(Executable::Unknown);
         (comm.strip_suffix('\n').unwrap_or(&comm).to_string(), exe)
     };
@@ -239,18 +239,18 @@ fn try_scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> io::Resu
     Ok(PidOutcome::Read { inodes, name, exe })
 }
 
-/// Interprets the text of `/proc/<pid>/exe`. The kernel appends ` (deleted)` when the
-/// file no longer exists (also for programs running from memory, e.g. `/memfd:x`).
-fn parse_exe_link(target: &str) -> Executable {
-    match target.strip_suffix(" (deleted)") {
-        Some(path) => Executable::Path {
-            path: path.to_string(),
-            deleted: true,
-        },
-        None => Executable::Path {
-            path: target.to_string(),
-            deleted: false,
-        },
+/// Interprets the target of `/proc/<pid>/exe`, as raw bytes. The kernel appends
+/// ` (deleted)` when the file no longer exists (also for programs running from memory,
+/// e.g. `/memfd:x`). Bytes that are not valid UTF-8 are replaced, never dropped, so an
+/// unusual file name cannot hide the path from the rules.
+fn parse_exe_link(target: &[u8]) -> Executable {
+    let (path, deleted) = match target.strip_suffix(b" (deleted)") {
+        Some(path) => (path, true),
+        None => (target, false),
+    };
+    Executable::Path {
+        path: String::from_utf8_lossy(path).into(),
+        deleted,
     }
 }
 
@@ -576,6 +576,9 @@ mod tests {
         for i in positions("comm") {
             assert!(inside(i), "comm read outside the guard: {log:?}");
         }
+        let exe_reads = positions("exe");
+        assert_eq!(exe_reads.len(), 1, "exe link read once: {log:?}");
+        assert!(inside(exe_reads[0]), "exe read outside the guard: {log:?}");
         let links: Vec<usize> = log
             .iter()
             .enumerate()
@@ -674,5 +677,77 @@ mod tests {
         }
         assert_eq!(result.scan.processes, 50);
         assert_eq!(result.scan.readable, 50);
+    }
+
+    #[test]
+    fn exe_link_parsing() {
+        let path = |p: &str, deleted| Executable::Path {
+            path: p.into(),
+            deleted,
+        };
+        assert_eq!(parse_exe_link(b"/usr/bin/x"), path("/usr/bin/x", false));
+        assert_eq!(
+            parse_exe_link(b"/usr/bin/x (deleted)"),
+            path("/usr/bin/x", true)
+        );
+        assert_eq!(
+            parse_exe_link(b"/memfd:p (deleted)"),
+            path("/memfd:p", true)
+        );
+        assert_eq!(
+            parse_exe_link(b"/a (deleted)/b"),
+            path("/a (deleted)/b", false)
+        );
+        assert_eq!(
+            parse_exe_link(b"/x (deleted) (deleted)"),
+            path("/x (deleted)", true)
+        );
+        // Invalid UTF-8 is replaced, the path is kept (DET-001 still sees /tmp/).
+        assert_eq!(parse_exe_link(b"/tmp/\xff"), path("/tmp/\u{FFFD}", false));
+    }
+
+    #[test]
+    fn exe_link_is_collected_and_unreadable_link_keeps_attribution() {
+        let mut fs = FakeFs::default();
+        fs.process(5, "app", &["socket:[10]"]);
+        fs.links.insert(
+            PathBuf::from("/proc/5/exe"),
+            PathBuf::from("/tmp/app (deleted)"),
+        );
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        let process = &result.by_inode[&10][0];
+        assert_eq!(
+            process.exe,
+            Executable::Path {
+                path: "/tmp/app".into(),
+                deleted: true
+            }
+        );
+
+        let mut fs = FakeFs::default();
+        fs.process(6, "app", &["socket:[10]"]);
+        fs.fail("/proc/6/exe", io::ErrorKind::PermissionDenied);
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        assert_eq!(result.scan.readable, 1, "attribution unaffected");
+        assert_eq!(result.by_inode[&10][0].exe, Executable::Unknown);
+    }
+
+    #[test]
+    fn non_utf8_exe_link_keeps_the_path() {
+        use std::os::unix::ffi::OsStringExt;
+        let mut fs = FakeFs::default();
+        fs.process(5, "app", &["socket:[10]"]);
+        fs.links.insert(
+            PathBuf::from("/proc/5/exe"),
+            PathBuf::from(OsString::from_vec(b"/tmp/a\x80".to_vec())),
+        );
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        assert_eq!(
+            result.by_inode[&10][0].exe,
+            Executable::Path {
+                path: "/tmp/a\u{FFFD}".into(),
+                deleted: false
+            }
+        );
     }
 }

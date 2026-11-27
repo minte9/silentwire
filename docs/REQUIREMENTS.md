@@ -168,24 +168,6 @@ Common-ports list (DET-004): 22, 53, 80, 443, 853, 993, 995, 465, 587, 123, 5353
 - **Known-bad IP or domain lists:** require external data (excluded by D8).
 - **UDP sockets bound to all interfaces:** normal for services such as mDNS; excluded from DET-003 to avoid noise.
 
----|---|---|---|
-| DET-001 | Warning | The process executable is located in a world-writable temporary directory (`/tmp`, `/var/tmp`, `/dev/shm`). | "Process `x` (PID 1234) runs from `/tmp/x`. Programs in temporary directories are a common sign of downloaded or dropped code." |
-| DET-002 | Warning | The process executable was deleted from disk while still running. | "Process `x` (PID 1234) is running from a file that no longer exists on disk." |
-| DET-003 | Info | A socket listens on all interfaces (`0.0.0.0` or `::`), making it reachable from other machines on the network (subject to firewall rules). | "Process `x` listens on port 8080 on all network interfaces." |
-| DET-004 | Info | An outgoing connection uses a remote port that is not in the common-ports list. | "Process `x` is connected to 203.0.113.5 on port 4444, which is not a commonly used service port." |
-| DET-005 | Warning | A single process has established connections to more than N distinct remote IP addresses in one snapshot. | "Process `x` is connected to 74 different remote addresses." |
-
-### Rules Considered and Not Proposed
-
-- **Unknown process with an external connection:** without elevated privileges this would flag most system services, producing noise.
-- **Known-bad IP or domain lists:** require external data (excluded by D8).
-
-### Open Questions
-
-- DET-004 common-ports list. Proposed default: 22, 53, 80, 443, 853, 993, 995, 465, 587, 123, 5353.
-- DET-005 threshold N. Proposed default: 50.
-- Should DET-003 exclude well-known system services (e.g. CUPS on port 631)?
-
 ---
 
 ## Non-Functional Requirements — Performance and Privacy

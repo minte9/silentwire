@@ -174,8 +174,10 @@ pub enum Executable {
     /// Path of the executable as reported by the kernel. Untrusted: display layers
     /// must escape it.
     Path {
-        /// The path, without the kernel's ` (deleted)` marker.
-        path: String,
+        /// The path, without the kernel's ` (deleted)` marker. Bytes that are not valid
+        /// UTF-8 are replaced (U+FFFD); the path is kept. Shared between all sockets of
+        /// the process.
+        path: std::sync::Arc<str>,
         /// `true` if the file was deleted (or never existed on disk, e.g. memfd)
         /// while the process runs.
         deleted: bool,

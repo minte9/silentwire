@@ -252,11 +252,11 @@ fn exe_of(pid: u32) -> silentwire_core::Executable {
     let target = target.to_str().unwrap();
     match target.strip_suffix(" (deleted)") {
         Some(path) => silentwire_core::Executable::Path {
-            path: path.to_string(),
+            path: path.into(),
             deleted: true,
         },
         None => silentwire_core::Executable::Path {
-            path: target.to_string(),
+            path: target.into(),
             deleted: false,
         },
     }
@@ -435,15 +435,25 @@ fn start_holding_listener(tmp: &TmpSleep) -> Option<(ChildGuard, SocketAddr, u32
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let shared: OwnedFd = listener.try_clone().unwrap().into();
-    let child = match Command::new(&tmp.exe)
-        .arg("30")
-        .stdin(Stdio::from(shared))
-        .spawn()
-    {
-        Ok(child) => ChildGuard(child),
-        Err(e) => {
-            eprintln!("skipping: cannot run a program from /tmp: {e}");
-            return None;
+    // ETXTBSY (26): another test thread forked while the copy was still open for
+    // writing; retry briefly. PermissionDenied: /tmp is mounted noexec; skip.
+    let mut attempts = 0;
+    let child = loop {
+        let spawned = Command::new(&tmp.exe)
+            .arg("30")
+            .stdin(Stdio::from(shared.try_clone().unwrap()))
+            .spawn();
+        match spawned {
+            Ok(child) => break ChildGuard(child),
+            Err(e) if e.raw_os_error() == Some(26) && attempts < 50 => {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("skipping: cannot run a program from /tmp (noexec?): {e}");
+                return None;
+            }
+            Err(e) => panic!("cannot start the test program: {e}"),
         }
     };
     let pid = child.0.id();

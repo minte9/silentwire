@@ -183,9 +183,10 @@ fn row(socket: &Socket) -> Row {
     }
 }
 
-/// The FLAG cell: the most severe finding's level, with every finding on hover as
-/// "DET-001 (Warning): explanation". Explanations contain untrusted names and paths and
-/// are escaped. Wording is "flagged for review", never a verdict.
+/// The FLAG cell: the most severe finding's level, with the findings on hover as
+/// "DET-001 (Warning): explanation" (at most [`MAX_FINDINGS_IN_HINT`]). Explanations
+/// arrive escaped from the core (`detect`). Wording is "flagged for review", never a
+/// verdict.
 pub fn flag_cell(findings: &[Finding]) -> Cell {
     let Some(severity) = findings.iter().map(|f| f.severity).max() else {
         return Cell {
@@ -193,23 +194,33 @@ pub fn flag_cell(findings: &[Finding]) -> Cell {
             hint: None,
         };
     };
-    let details = findings
+    let mut details = findings
         .iter()
+        .take(MAX_FINDINGS_IN_HINT)
         .map(|f| {
             format!(
                 "{} ({}): {}",
                 f.rule.id(),
                 f.severity.label(),
-                escape_text(&f.explanation)
+                f.explanation
             )
         })
         .collect::<Vec<_>>()
         .join("\n\n");
+    if findings.len() > MAX_FINDINGS_IN_HINT {
+        details.push_str(&format!(
+            "\n\nand {} more findings",
+            findings.len() - MAX_FINDINGS_IN_HINT
+        ));
+    }
     Cell::with_hint(
         severity.label(),
         format!("Flagged for review.\n\n{details}"),
     )
 }
+
+/// Findings listed in the FLAG hover; further ones are counted.
+pub const MAX_FINDINGS_IN_HINT: usize = 10;
 
 /// "N flagged for review".
 pub fn flagged_text(flagged: usize) -> String {
@@ -680,7 +691,7 @@ mod tests {
             Finding {
                 rule: silentwire_core::Rule::Det001,
                 severity: Severity::Warning,
-                explanation: "Process `x\u{1b}[2J` (PID 1) runs from `/tmp/x`.".into(),
+                explanation: "Process `x\\u{1b}[2J` (PID 1) runs from `/tmp/x`.".into(),
             },
             Finding {
                 rule: silentwire_core::Rule::Det004,

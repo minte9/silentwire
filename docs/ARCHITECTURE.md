@@ -32,7 +32,7 @@ The repository is a Cargo workspace:
 
 | Crate | Type | Responsibility |
 |---|---|---|
-| `silentwire-core` | library | Domain model, socket collection, owner and process resolution, escaping of untrusted text (`text`), filtering (`filter`); later detection. No GUI dependency. Holds most logic and tests. |
+| `silentwire-core` | library | Domain model, socket collection, owner and process resolution, escaping of untrusted text (`text`), filtering (`filter`), detection (`detect`). No GUI dependency. Holds most logic and tests. |
 | `silentwire` | binary | egui desktop application: collector thread, display conversion, rendering. The only crate with GUI dependencies. |
 | `silentwire-probe` | binary (development tool) | Prints the collected snapshot as text for validating FR-001 against `ss`, and measures snapshot duration (`--bench`). Not packaged. |
 
@@ -78,7 +78,9 @@ reused across snapshots so the username cache persists.
   before and after reading links and name; the descriptor list is read first so that
   inaccessible processes fail cheaply.
 - Each socket carries `Processes`: `NotAttributable` (no inode), `Unobserved` (shown
-  as unknown) or `Observed` (PID and name, sorted by PID). The snapshot reports scan
+  as unknown) or `Observed` (PID, name and executable path, sorted by PID). The
+  executable link is read as raw bytes (invalid UTF-8 replaced, path kept); an
+  unreadable link leaves the path unknown without affecting attribution. The snapshot reports scan
   statistics (`ProcessScan`: found, readable, inaccessible, vanished).
 - The scan costs one `readlink` per open descriptor of every readable process (about
   4,400–5,500 on the reference desktop). Up to 4 threads take processes from a shared
@@ -120,7 +122,9 @@ reused across snapshots so the username cache persists.
 
 ### 2.5 Text escaping (`silentwire-core::text`)
 
-- Usernames, process names and error messages are untrusted. Every display layer
+- Usernames, process names, executable paths and error messages are untrusted.
+  Detection explanations are built from escaped values in the core (backticks inside
+  values escaped, paths shortened to 256 characters). Every display layer
   (probe and desktop application) uses the same functions, which escape control,
   invisible and direction-changing characters (Unicode default-ignorable and format
   characters) and backslashes. The desktop application additionally escapes commas
@@ -170,8 +174,8 @@ reused across snapshots so the username cache persists.
 |---|---|
 | All sockets in the current network namespace, with owner UID | Yes |
 | Owner username (`/etc/passwd`) | Yes |
-| PID / process name for the user's own processes | Yes |
-| PID / process name for other users' and system processes | No → shown as unknown |
+| PID / process name / executable path for the user's own processes | Yes (except protected processes) |
+| PID / process name / executable path for other users' and system processes | No → shown as unknown; process-based detection rules do not apply |
 | Sockets in other network namespaces (e.g. containers) | No → not shown |
 
 ## 5. Security Design
