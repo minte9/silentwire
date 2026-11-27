@@ -81,6 +81,50 @@ fn is_invisible_format(c: char) -> bool {
     )
 }
 
+/// A name for display in the desktop application: control, invisible and
+/// direction-changing characters and backslashes are escaped as by [`escape_text`];
+/// commas are escaped too, so a name cannot fake an additional list entry; inner spaces
+/// stay readable. Empty or whitespace-only names are shown explicitly, and leading or
+/// trailing whitespace is escaped, so a name cannot look blank or like another name.
+pub fn display_name(name: &str) -> String {
+    if name.trim().is_empty() {
+        return format!(
+            "(empty name{})",
+            if name.is_empty() { "" } else { ": whitespace" }
+        );
+    }
+    let escaped = escape_text(name).replace(',', "\\u{2c}");
+    let start = escaped.len() - escaped.trim_start().len();
+    let end = escaped.trim_end().len();
+    let escape_ws = |s: &str| -> String {
+        s.chars()
+            .map(|c| format!("\\u{{{:x}}}", u32::from(c)))
+            .collect()
+    };
+    format!(
+        "{}{}{}",
+        escape_ws(escaped.get(..start).unwrap_or_default()),
+        escaped.get(start..end).unwrap_or_default(),
+        escape_ws(escaped.get(end..).unwrap_or_default())
+    )
+}
+
+/// Removes control and invisible characters (the ones [`escape_text`] would escape,
+/// except backslashes), so that searching for `curl` also finds a name that contains
+/// zero-width characters between the letters.
+pub fn strip_invisible(text: &str) -> String {
+    text.chars()
+        .filter(|&c| !c.is_control() && !is_invisible_format(c))
+        .collect()
+}
+
+/// Case folding for search: lower-cases each character independently, so both sides of
+/// a comparison fold identically (unlike `str::to_lowercase`, whose Greek final-sigma
+/// rule depends on the surrounding text).
+pub fn fold_case(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,5 +173,31 @@ mod tests {
         }
         // Ordinary non-ASCII text stays readable.
         assert_eq!(escape_text("Ελληνικά Кириллица"), "Ελληνικά Кириллица");
+    }
+
+    #[test]
+    fn display_name_keeps_spaces_and_marks_problem_names() {
+        assert_eq!(display_name("Isolated Web Co"), "Isolated Web Co");
+        assert_eq!(display_name("x (1), sshd"), "x (1)\\u{2c} sshd");
+        assert_eq!(display_name(""), "(empty name)");
+        assert_eq!(display_name("   "), "(empty name: whitespace)");
+        assert_eq!(display_name("sshd "), "sshd\\u{20}");
+        assert_eq!(display_name("\u{3000}sshd"), "\\u{3000}sshd");
+        assert_eq!(display_name("cur\u{200B}l"), "cur\\u{200b}l");
+    }
+
+    #[test]
+    fn strip_invisible_removes_hidden_characters_only() {
+        assert_eq!(strip_invisible("cur\u{200B}l\u{202E}"), "curl");
+        assert_eq!(strip_invisible("a\nb"), "ab");
+        assert_eq!(strip_invisible("a\\b c"), "a\\b c");
+    }
+
+    #[test]
+    fn fold_case_is_independent_of_context() {
+        // str::to_lowercase would turn a final Σ into ς at the end of "ΟΔΥΣ".
+        assert_eq!(fold_case("ΟΔΥΣ"), "οδυσ");
+        assert!(fold_case("ΟΔΥΣΣΕΑΣ").contains(&fold_case("ΟΔΥΣ")));
+        assert_eq!(fold_case("CHROME"), "chrome");
     }
 }

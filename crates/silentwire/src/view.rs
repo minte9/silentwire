@@ -7,7 +7,8 @@
 
 use std::time::Duration;
 
-use silentwire_core::text::escape_text;
+use silentwire_core::filter::{Filter, FilterKey, StateCategory};
+use silentwire_core::text::{display_name, escape_text};
 use silentwire_core::{Owner, Process, Processes, Snapshot, Socket, SourceOutcome};
 
 /// Shown when a socket has no remote endpoint (listening or unconnected).
@@ -61,7 +62,7 @@ pub struct Row {
 /// Status line content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
-    /// Counts and process scan summary.
+    /// Process scan summary (the window adds "N of M connections shown").
     pub summary: String,
     /// Shown prominently; empty when the snapshot is complete.
     pub warnings: Vec<String>,
@@ -71,53 +72,92 @@ pub struct Status {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
     pub rows: Vec<Row>,
+    /// One filter key per row, in the same order (FR-002).
+    pub keys: Vec<FilterKey>,
     pub status: Status,
 }
 
 /// Converts a snapshot for display (runs on the collector thread).
 pub fn prepare(snapshot: &Snapshot) -> Prepared {
+    let sockets = sorted(snapshot);
     Prepared {
-        rows: rows(snapshot),
+        rows: sockets.iter().map(|s| row(s)).collect(),
+        keys: sockets.iter().map(|s| FilterKey::from_socket(s)).collect(),
         status: status(snapshot),
     }
 }
 
-/// Escapes a name for the GUI: control, invisible and direction-changing characters
-/// and backslashes are escaped (as everywhere), and commas too, so a name cannot fake
-/// an additional entry in a process list. Spaces stay readable.
-///
-/// A name that is empty or only whitespace is shown as `(empty name)`, and leading or
-/// trailing whitespace is escaped, so such names cannot look blank or like another
-/// name.
-pub fn display_name(name: &str) -> String {
-    if name.trim().is_empty() {
-        return format!(
-            "(empty name{})",
-            if name.is_empty() { "" } else { ": whitespace" }
-        );
+/// Builds the table rows in a stable order (protocol, local address, remote address,
+/// then inode), so rows do not jump between refreshes.
+#[cfg(test)]
+pub fn rows(snapshot: &Snapshot) -> Vec<Row> {
+    sorted(snapshot).into_iter().map(row).collect()
+}
+
+fn sorted(snapshot: &Snapshot) -> Vec<&Socket> {
+    let mut sockets: Vec<&Socket> = snapshot.sockets.iter().collect();
+    sockets.sort_by_key(|s| (s.protocol.name(), s.local, s.remote, s.inode));
+    sockets
+}
+
+/// Indices of the rows that pass the filter, in table order.
+pub fn visible_rows(keys: &[FilterKey], filter: &Filter) -> Vec<usize> {
+    keys.iter()
+        .enumerate()
+        .filter(|(_, key)| filter.matches(key))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Visible row indices, cached for one snapshot and one filter state.
+#[derive(Debug, Default)]
+pub struct VisibleRows {
+    indices: Vec<usize>,
+    computed_for: Option<(u64, Filter)>,
+}
+
+impl VisibleRows {
+    /// Recomputes the indices only if the snapshot (`sequence`) or the filter changed.
+    /// Returns `true` if a recomputation happened.
+    pub fn update(&mut self, sequence: u64, keys: &[FilterKey], filter: &Filter) -> bool {
+        let unchanged = self
+            .computed_for
+            .as_ref()
+            .is_some_and(|(seq, f)| *seq == sequence && f == filter);
+        if unchanged {
+            return false;
+        }
+        self.indices = visible_rows(keys, filter);
+        self.computed_for = Some((sequence, filter.clone()));
+        true
     }
-    let escaped = escape_text(name).replace(',', "\\u{2c}");
-    let start = escaped.len() - escaped.trim_start().len();
-    let end = escaped.trim_end().len();
-    let escape_ws = |s: &str| -> String {
-        s.chars()
-            .map(|c| format!("\\u{{{:x}}}", u32::from(c)))
-            .collect()
-    };
+
+    pub fn indices(&self) -> &[usize] {
+        &self.indices
+    }
+}
+
+/// "N of M connections shown".
+pub fn counts_text(shown: usize, total: usize) -> String {
     format!(
-        "{}{}{}",
-        escape_ws(&escaped[..start]),
-        &escaped[start..end],
-        escape_ws(&escaped[end..])
+        "{shown} of {total} {} shown",
+        if total == 1 {
+            "connection"
+        } else {
+            "connections"
+        }
     )
 }
 
-/// Builds the table rows in a stable order (protocol, local address, remote address,
-/// then inode), so rows do not jump between refreshes.
-pub fn rows(snapshot: &Snapshot) -> Vec<Row> {
-    let mut sockets: Vec<&Socket> = snapshot.sockets.iter().collect();
-    sockets.sort_by_key(|s| (s.protocol.name(), s.local, s.remote, s.inode));
-    sockets.into_iter().map(row).collect()
+/// Label of the state filter menu: "State: all", "State: none" or "State: N of 12".
+pub fn state_menu_text(filter: &Filter) -> String {
+    let shown = filter.states_shown();
+    let all = StateCategory::ALL.len();
+    match shown {
+        n if n == all => "State: all".to_string(),
+        0 => "State: none".to_string(),
+        n => format!("State: {n} of {all}"),
+    }
 }
 
 fn row(socket: &Socket) -> Row {
@@ -192,16 +232,9 @@ fn process_hint(list: &[Process]) -> String {
 /// Status line for a snapshot.
 pub fn status(snapshot: &Snapshot) -> Status {
     let scan = &snapshot.process_scan;
-    let count = snapshot.sockets.len();
     let mut summary = format!(
-        "{count} {} · processes: {} of {} readable",
-        if count == 1 {
-            "connection"
-        } else {
-            "connections"
-        },
-        scan.readable,
-        scan.processes
+        "processes: {} of {} readable",
+        scan.readable, scan.processes
     );
     if scan.inaccessible > 0 {
         summary.push_str(&format!(
@@ -443,13 +476,10 @@ mod tests {
         let s = status(&snap);
         assert_eq!(
             s.summary,
-            "1 connection · processes: 125 of 450 readable; \
+            "processes: 125 of 450 readable; \
              connections of the other 325 (other users or protected processes) show \"unknown\""
         );
         assert!(s.warnings.is_empty());
-        snap.sockets
-            .push(socket(Protocol::Tcp, "10.0.0.1:2", None, 2));
-        assert!(status(&snap).summary.starts_with("2 connections · "));
     }
 
     #[test]
@@ -493,6 +523,71 @@ mod tests {
     }
 
     #[test]
+    fn filter_keys_follow_row_order() {
+        let mut a = socket(Protocol::Tcp, "10.0.0.2:1", None, 1);
+        a.processes = procs(&[(1, "zeta")]);
+        let mut b = socket(Protocol::Tcp, "10.0.0.1:1", None, 2);
+        b.processes = procs(&[(2, "alpha")]);
+        let prepared = prepare(&snapshot(vec![a, b]));
+        let mut filter = Filter::default();
+        filter.set_search("alpha");
+        // "alpha" belongs to 10.0.0.1, which sorts first.
+        assert_eq!(visible_rows(&prepared.keys, &filter), vec![0]);
+        assert_eq!(prepared.rows[0].local, "10.0.0.1:1");
+        assert_eq!(prepared.keys.len(), prepared.rows.len());
+    }
+
+    #[test]
+    fn visible_rows_keeps_table_order_and_default_shows_all() {
+        let prepared = prepare(&snapshot(vec![
+            socket(Protocol::Udp, "10.0.0.1:53", None, 1),
+            socket(Protocol::Tcp, "10.0.0.1:80", None, 2),
+            socket(Protocol::Tcp, "127.0.0.1:631", None, 3),
+        ]));
+        assert_eq!(
+            visible_rows(&prepared.keys, &Filter::default()),
+            vec![0, 1, 2]
+        );
+        let mut filter = Filter::default();
+        filter.udp = false;
+        filter.show_loopback = false;
+        assert_eq!(visible_rows(&prepared.keys, &filter), vec![0]);
+        assert_eq!(prepared.rows[0].local, "10.0.0.1:80");
+    }
+
+    #[test]
+    fn visible_rows_are_recomputed_only_when_snapshot_or_filter_changes() {
+        let prepared = prepare(&snapshot(vec![
+            socket(Protocol::Udp, "10.0.0.1:53", None, 1),
+            socket(Protocol::Tcp, "10.0.0.1:80", None, 2),
+        ]));
+        let mut cache = VisibleRows::default();
+        let mut filter = Filter::default();
+        assert!(cache.update(1, &prepared.keys, &filter));
+        assert_eq!(cache.indices(), &[0, 1]);
+        assert!(!cache.update(1, &prepared.keys, &filter), "nothing changed");
+        filter.udp = false;
+        assert!(cache.update(1, &prepared.keys, &filter), "filter changed");
+        assert_eq!(cache.indices(), &[0]);
+        assert!(cache.update(2, &prepared.keys, &filter), "new snapshot");
+        assert!(!cache.update(2, &prepared.keys, &filter));
+    }
+
+    #[test]
+    fn counts_and_state_menu_texts() {
+        assert_eq!(counts_text(14, 112), "14 of 112 connections shown");
+        assert_eq!(counts_text(0, 1), "0 of 1 connection shown");
+        let mut filter = Filter::default();
+        assert_eq!(state_menu_text(&filter), "State: all");
+        filter.set_state_shown(StateCategory::Listen, false);
+        assert_eq!(state_menu_text(&filter), "State: 11 of 12");
+        for category in StateCategory::ALL {
+            filter.set_state_shown(category, false);
+        }
+        assert_eq!(state_menu_text(&filter), "State: none");
+    }
+
+    #[test]
     fn updated_text_shows_whole_seconds() {
         assert_eq!(updated_text(Duration::from_millis(1900)), "updated 1 s ago");
     }
@@ -521,14 +616,5 @@ mod tests {
             monitoring_problem(None, true, s(60), Some(s(7))),
             Some("Warning: no update for 7 seconds.".into())
         );
-    }
-
-    #[test]
-    fn empty_and_padded_names_cannot_look_blank_or_identical() {
-        assert_eq!(display_name(""), "(empty name)");
-        assert_eq!(display_name("   "), "(empty name: whitespace)");
-        assert_eq!(display_name("sshd "), "sshd\\u{20}");
-        assert_eq!(display_name("\u{3000}sshd"), "\\u{3000}sshd");
-        assert_eq!(display_name("Web Content"), "Web Content");
     }
 }

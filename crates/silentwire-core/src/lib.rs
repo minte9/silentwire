@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 mod collect;
+pub mod filter;
 mod model;
 mod owner;
 mod process;
