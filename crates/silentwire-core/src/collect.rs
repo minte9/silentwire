@@ -57,8 +57,15 @@ pub(crate) fn read_prefix(path: &Path, limit: u64) -> Result<Prefix, ReadError> 
         .map_err(|e| ReadError::Io(e.kind()))?;
     let truncated = bytes.len() as u64 > limit;
     if truncated {
-        // Keep only complete lines; a partial last line would be a parse error.
-        let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        // Keep only complete lines within the limit; a partial last line would be a
+        // parse error.
+        let within = usize::try_from(limit)
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
+        let end = bytes
+            .get(..within)
+            .and_then(|head| head.iter().rposition(|&b| b == b'\n'))
+            .map_or(0, |i| i + 1);
         bytes.truncate(end);
     }
     let text = String::from_utf8(bytes)
@@ -118,7 +125,8 @@ impl Collector {
     ///
     /// The kernel produces each table across several reads, so a socket can appear
     /// twice under churn; records with the same protocol, family and inode are kept
-    /// only once.
+    /// only once. Records without an inode (timewait minisockets, request sockets,
+    /// orphaned sockets) cannot be de-duplicated this way and may rarely appear twice.
     pub fn snapshot(&mut self) -> Snapshot {
         self.users.refresh();
         let mut sockets = Vec::new();
@@ -222,6 +230,21 @@ mod tests {
             Ok(Prefix {
                 text: "aa\nbb\ncc\n".into(),
                 truncated: false
+            })
+        );
+    }
+
+    #[test]
+    fn read_prefix_never_returns_more_than_the_limit() {
+        let dir = TempDir::new();
+        let path = dir.path().join("f");
+        // Byte limit+1 is a newline: it must not be included.
+        fs::write(&path, "aa\nbb\ncc\n").unwrap();
+        assert_eq!(
+            read_prefix(&path, 8),
+            Ok(Prefix {
+                text: "aa\nbb\n".into(),
+                truncated: true
             })
         );
     }

@@ -46,20 +46,28 @@ fn escape(text: &str, escape_whitespace: bool) -> String {
     out
 }
 
-/// Unicode format characters (category Cf) that are invisible or reorder text, and
-/// could make a name look like a different one: soft hyphen, Arabic letter mark,
-/// Mongolian vowel separator, zero-width characters, directional marks, embeddings,
-/// overrides and isolates, word joiner and invisible operators, and the byte order mark.
+/// Characters that are invisible, reorder text or break lines, and could make a name
+/// look like a different one: soft hyphen, combining grapheme joiner, Arabic letter
+/// mark, Hangul fillers, Mongolian vowel separator, zero-width characters, directional
+/// marks, line and paragraph separators, embeddings, overrides and isolates, word
+/// joiner and invisible operators, byte order mark, interlinear annotations and tags.
 fn is_invisible_format(c: char) -> bool {
     matches!(
         c,
         '\u{AD}'
+            | '\u{34F}'
             | '\u{61C}'
+            | '\u{115F}'
+            | '\u{1160}'
             | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
+            | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{2069}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -164,6 +172,9 @@ mod tests {
         assert_eq!(sanitize_field("a\u{200B}b"), "a\\u{200b}b");
         assert_eq!(sanitize_field("\u{FEFF}x"), "\\u{feff}x");
         assert_eq!(sanitize_text("x\u{2066}y"), "x\\u{2066}y");
+        assert_eq!(sanitize_field("root\u{E0041}"), "root\\u{e0041}");
+        assert_eq!(sanitize_text("a\u{2028}b"), "a\\u{2028}b");
+        assert_eq!(sanitize_field("\u{3164}"), "\\u{3164}");
         assert_eq!(sanitize_field("café"), "café");
     }
 

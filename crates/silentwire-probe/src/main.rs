@@ -21,7 +21,7 @@ Usage: silentwire-probe [--bench N | --help]
                   and print duration statistics.
   --help          Show this help.
 
-Exit status: 0 success, 1 a socket table could not be read or output failed,
+Exit status: 0 success, 1 a socket table could not be read completely or output failed,
 2 invalid arguments.
 ";
 
@@ -124,7 +124,7 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
         _ if failed => {
-            eprintln!("silentwire-probe: one or more socket tables could not be read");
+            eprintln!("silentwire-probe: one or more socket tables could not be read completely");
             ExitCode::from(1)
         }
         _ => ExitCode::SUCCESS,

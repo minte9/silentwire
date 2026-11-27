@@ -216,7 +216,7 @@ impl SourceFile {
 pub enum SourceOutcome {
     /// The table was read; `parse_errors` malformed lines were skipped.
     Read {
-        /// Number of sockets parsed from this table.
+        /// Number of unique sockets taken from this table.
         sockets: usize,
         /// Number of malformed lines skipped.
         parse_errors: usize,
@@ -224,7 +224,7 @@ pub enum SourceOutcome {
     /// The table exceeded the size limit; only the sockets in its first `limit`
     /// bytes were read. The snapshot is incomplete.
     Truncated {
-        /// Number of sockets parsed before the limit.
+        /// Number of unique sockets taken from the part read before the limit.
         sockets: usize,
         /// Number of malformed lines skipped.
         parse_errors: usize,

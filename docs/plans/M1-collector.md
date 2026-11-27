@@ -370,6 +370,11 @@ UI criteria in M3.
 - Accounts that exist only through NSS (systemd dynamic users, LDAP/SSSD) are
   displayed by numeric UID (ADR-0006).
 - Address decoding uses the kernel's native byte order; tested on x86_64 only.
+- Records without an inode (timewait minisockets, request sockets, orphaned sockets)
+  are not de-duplicated and may rarely appear twice while the table changes during
+  reading.
+- Owner names that are literally `0`-style numbers or `unknown` look the same as the
+  UID fallback and the unknown marker in the probe output.
 - No process information until M2.
 
 ## 12. Implementation Notes and Deviations
