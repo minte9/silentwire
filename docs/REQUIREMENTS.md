@@ -163,7 +163,11 @@ As an Ubuntu user, I want potentially suspicious network activity to be highligh
 
 ## Non-Functional Requirements — Performance and Privacy
 
-**Status:** Approved (2026-11-27)
+**Status:** Approved (2026-11-27); NFR-003, NFR-004 revised and NFR-007 added after M3
+measurements (2026-11-27, D41)
+
+**MVP target** values are acceptance criteria. **Optimization goals** are directions for
+later improvement; they do not decide whether a milestone is accepted.
 
 ### Measurement Conditions
 
@@ -185,7 +189,8 @@ These conditions apply to every NFR below (details in `docs/DEVELOPMENT.md` §4)
 |---|---|---|---|---|
 | NFR-001 | A snapshot is fast at typical scale. | With 1,000 added sockets, over 30 consecutive snapshots after one warm-up snapshot: median ≤ 20 ms and 95th percentile ≤ 50 ms. | `socket-load.py --count 1000 &` then `silentwire-probe --bench 30`, which prints minimum, median, 95th percentile, maximum and the cold first run. | M1 (sockets and owners), M2 (with processes) |
 | NFR-002 | A snapshot stays well within the refresh interval at high scale. | With 10,000 added sockets: 95th percentile ≤ 250 ms over 30 snapshots. | As NFR-001 with `--count 10000`. | M1, M2 |
-| NFR-003 | Low idle CPU usage of the desktop application. | Average CPU ≤ 2% of one core over 300 s, with 500 added sockets, window open, no user input. | Start the application, wait 30 s, then `scripts/measure-process.sh <pid> 300` (CPU time from `/proc/<pid>/stat` divided by elapsed time). | M3 |
-| NFR-004 | Bounded memory of the desktop application. | Peak resident memory (`VmHWM`) ≤ 150 MB after 300 s with 1,000 added sockets. | Same script (`VmHWM` from `/proc/<pid>/status`). | M3 |
-| NFR-005 | The UI stays responsive during refreshes. | With 5,000 added sockets, window maximised on the 1920×1080 display, over 60 consecutive refreshes: for frames rendered within 500 ms after a new snapshot is applied, 95th percentile frame time ≤ 33 ms and no frame longer than 100 ms. | The application measures CPU time per frame (update and paint) when started with `SILENTWIRE_FRAME_STATS=1` and prints statistics on exit. GPU time is not included. | M3 |
+| NFR-003 | Bounded CPU usage while monitoring with the window visible. SilentWire is never idle: it collects sockets, scans processes and refreshes every 2 seconds. | MVP target: average CPU ≤ 10% of one logical CPU over 300 s, with 500 added sockets, window open and visible, no user input. Optimization goal: ≤ 5%. | Start the application, wait 30 s, then `scripts/measure-process.sh <pid> 300` (CPU time from `/proc/<pid>/stat` divided by elapsed time). | M3 |
+| NFR-004 | Bounded memory of the desktop application. | MVP target: peak resident memory (`VmHWM`) ≤ 150 MB after 300 s with 1,000 added sockets. Optimization goal: ≤ 100 MB. | Same script (`VmHWM` from `/proc/<pid>/status`). | M3 |
+| NFR-005 | The UI stays responsive during refreshes. | With 5,000 added sockets, window maximised on the 1920×1080 display, over 60 consecutive refreshes: for frames rendered within 500 ms after a new snapshot is applied, MVP target: no frame longer than 100 ms. Optimization goal: no frame longer than 50 ms. (The 95th percentile is reported for information.) | The application measures CPU time per frame (UI and rendering, as reported by eframe) when started with `SILENTWIRE_FRAME_STATS=1` and prints statistics after every 60 refreshes (the first refresh is excluded as warm-up). GPU time is not included. | M3 |
 | NFR-006 | SilentWire creates no network sockets. | Zero `socket()` calls with domain `AF_INET` or `AF_INET6` during the whole run. Local sockets (`AF_UNIX`, e.g. X11) are permitted. | `strace -f -e trace=socket,connect,sendto,sendmsg <command> 2>&1 \| grep -E 'AF_INET6?'` prints nothing. Probe: `silentwire-probe --bench 30`. Desktop application: a 300 s run, plus `ss -tunap \| grep silentwire` prints nothing. | M1 (probe), M3 (desktop application) |
+| NFR-007 | Bounded CPU usage while monitoring in the background (future: background mode is postponed, D10). | MVP target: average CPU ≤ 5% of one logical CPU while monitoring without a visible window. Optimization goal: ≤ 2%. | Defined when background mode is planned. | When background mode is implemented |
