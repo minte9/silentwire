@@ -85,8 +85,31 @@ pub fn prepare(snapshot: &Snapshot) -> Prepared {
 /// Escapes a name for the GUI: control, invisible and direction-changing characters
 /// and backslashes are escaped (as everywhere), and commas too, so a name cannot fake
 /// an additional entry in a process list. Spaces stay readable.
+///
+/// A name that is empty or only whitespace is shown as `(empty name)`, and leading or
+/// trailing whitespace is escaped, so such names cannot look blank or like another
+/// name.
 pub fn display_name(name: &str) -> String {
-    escape_text(name).replace(',', "\\u{2c}")
+    if name.trim().is_empty() {
+        return format!(
+            "(empty name{})",
+            if name.is_empty() { "" } else { ": whitespace" }
+        );
+    }
+    let escaped = escape_text(name).replace(',', "\\u{2c}");
+    let start = escaped.len() - escaped.trim_start().len();
+    let end = escaped.trim_end().len();
+    let escape_ws = |s: &str| -> String {
+        s.chars()
+            .map(|c| format!("\\u{{{:x}}}", u32::from(c)))
+            .collect()
+    };
+    format!(
+        "{}{}{}",
+        escape_ws(&escaped[..start]),
+        &escaped[start..end],
+        escape_ws(&escaped[end..])
+    )
 }
 
 /// Builds the table rows in a stable order (protocol, local address, remote address,
@@ -498,5 +521,14 @@ mod tests {
             monitoring_problem(None, true, s(60), Some(s(7))),
             Some("Warning: no update for 7 seconds.".into())
         );
+    }
+
+    #[test]
+    fn empty_and_padded_names_cannot_look_blank_or_identical() {
+        assert_eq!(display_name(""), "(empty name)");
+        assert_eq!(display_name("   "), "(empty name: whitespace)");
+        assert_eq!(display_name("sshd "), "sshd\\u{20}");
+        assert_eq!(display_name("\u{3000}sshd"), "\\u{3000}sshd");
+        assert_eq!(display_name("Web Content"), "Web Content");
     }
 }

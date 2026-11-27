@@ -34,7 +34,7 @@ scripts/compare-ss.sh                      # validate the snapshot against `ss`
 ```
 
 Performance measurement tools (`socket-load.py`, `measure-process.sh`,
-`SILENTWIRE_FRAME_STATS=1`) are described in `docs/DEVELOPMENT.md` §4.
+`SILENTWIRE_FRAME_STATS=1`) are described in `docs/DEVELOPMENT.md` §4.2.
 
 ## Documentation
 

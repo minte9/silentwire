@@ -1,7 +1,8 @@
 //! The egui application: connection table and status line.
 //!
-//! The UI thread only draws. Collection and conversion to display rows happen on the
-//! collector thread (see [`crate::worker`]).
+//! The UI thread draws and does no I/O. Collection and conversion to display rows
+//! happen on the collector thread (see [`crate::worker`]); the UI thread only frees the
+//! previously shown rows when a new snapshot replaces them.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -103,10 +104,21 @@ fn short_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Label::new(text).truncate())
 }
 
+/// A cell with an explanation or full text on hover. egui's own "full text" tooltip
+/// for shortened labels is disabled when a hint exists, so only one tooltip appears.
 fn cell(ui: &mut egui::Ui, cell: &Cell) {
-    let response = short_label(ui, &cell.text);
-    if let Some(hint) = &cell.hint {
-        response.on_hover_text(hint.as_str());
+    match &cell.hint {
+        Some(hint) => {
+            ui.add(
+                egui::Label::new(cell.text.as_str())
+                    .truncate()
+                    .show_tooltip_when_elided(false),
+            )
+            .on_hover_text(hint.as_str());
+        }
+        None => {
+            short_label(ui, &cell.text);
+        }
     }
 }
 

@@ -148,11 +148,11 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(wait_until(Duration::from_secs(5), || worker
-            .latest()
-            .is_some()));
+        // The notification follows publishing, so once notified, the slot is filled.
+        assert!(wait_until(Duration::from_secs(5), || notified
+            .load(Ordering::SeqCst)
+            >= 1));
         assert_eq!(worker.latest().unwrap().sequence, 1);
-        assert!(notified.load(Ordering::SeqCst) >= 1);
         assert!(worker.is_running());
     }
 

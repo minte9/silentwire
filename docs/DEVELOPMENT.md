@@ -94,6 +94,9 @@ mains power, because the reference machine is a general-purpose laptop.
   in total (one listener plus connected client/server pairs), prints the number actually
   created, and keeps them open until interrupted. It uses only the Python 3 standard
   library.
+- **UI responsiveness:** start the desktop application with `SILENTWIRE_FRAME_STATS=1`;
+  after every 60 refreshes it prints the 95th percentile and longest frame time of the
+  frames drawn within 500 ms after a refresh (first refresh excluded as warm-up).
 - **Collection latency:** `silentwire-probe --bench 30` performs 30 consecutive
   snapshots and prints minimum, median, 95th percentile and maximum duration.
   The first iteration is reported separately as a cold run.

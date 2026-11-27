@@ -63,21 +63,21 @@ see §7.)
 ```
  UI thread (eframe)                          Collector thread
  ┌───────────────────────────┐   latest     ┌──────────────────────────────┐
- │ each frame: read latest   │◀─ snapshot ──│ loop: Collector::snapshot()  │
- │ snapshot, build rows      │   slot       │ publish, request repaint,    │
- │ (cached per snapshot),    │              │ wait until 2 s after start   │
- │ draw virtualised table    │── stop ─────▶│ of previous snapshot         │
+ │ each frame: take latest   │◀─ prepared ──│ loop: Collector::snapshot(), │
+ │ prepared rows, draw       │   rows slot  │ convert to rows, publish,    │
+ │ virtualised table and     │              │ request repaint, wait until  │
+ │ status line               │── stop ─────▶│ 2 s after previous start     │
  └───────────────────────────┘              └──────────────────────────────┘
 ```
 
 - The **latest-snapshot slot** is a mutex holding the newest snapshot (like a cache
   key that is overwritten, not a queue). If the UI falls behind, it simply shows the
   newest data; nothing accumulates.
-- The collector thread **wakes the UI** (`request_repaint`) after publishing. Without
-  input or new data, egui does not repaint, which keeps idle CPU low.
+- The collector thread **wakes the UI** (`request_repaint`) after publishing. In
+  addition the UI repaints once per second for "updated N s ago" (see §12).
 - **Row conversion** (snapshot → display strings, ordering, escaping) is a pure
-  function in a `view` module, computed once per snapshot, not per frame. It is
-  unit-tested without a window.
+  function in a `view` module, run on the collector thread once per snapshot (see
+  §12). It is unit-tested without a window.
 - **Shutdown:** the collector waits on a stop channel with a timeout instead of
   sleeping, so it exits immediately when the window closes.
 - If the collector thread ever ends unexpectedly, the UI shows "Monitoring stopped"
@@ -142,7 +142,7 @@ the global allow list stays unchanged.
 3. **Missing symbol glyphs:** the UI uses words only (`unknown`, `none`, `Warning:`),
    no symbols such as ⚠.
 
-## 6. NFR-003 Risk (idle CPU ≤ 2% of one core)
+## 6. NFR-003 Risk (originally idle CPU ≤ 2% of one core; revised by D41 to ≤ 10% with the window visible)
 
 Process attribution alone measured 22–35 ms of CPU per snapshot in M2, i.e.
 **1.1–1.8% of one core** at a 2-second interval; the UI adds its own cost (the spike
@@ -195,7 +195,8 @@ cargo run --release -p silentwire                    # start the application
    without waiting.
 3. The UI never blocks on collection (collection only on the collector thread).
 4. Incomplete snapshots and a stopped collector are shown explicitly.
-5. Untrusted names are displayed escaped, identically to the probe.
+5. Untrusted names are displayed escaped with the shared core function (GUI variant
+   keeps inner spaces, see §12).
 6. The application runs as a normal user; NFR-003, NFR-004, NFR-005 and NFR-006
    pass with the documented methods.
 7. All mandatory checks pass, including `cargo deny` with the approved exceptions.
@@ -239,6 +240,20 @@ cargo run --release -p silentwire                    # start the application
   milliseconds) before exiting.
 - **`deny.toml`** additionally bans GUI crates excluded by D36/D37/D18 (URL opening,
   clipboard, D-Bus, Wayland, persistence), so a feature change cannot pull them in.
+
+### Measurements (commit `bd41dda`, reference machine, governor `powersave`, mains power, load 1.2–2.5)
+
+| NFR | MVP target (D41) | Run 1 | Run 2 | Run 3 | Result |
+|---|---|---|---|---|---|
+| NFR-003 CPU, window visible, 500 added sockets (open fds 4,700–5,300) | ≤ 10% of one CPU (goal ≤ 5%) | 6.66% | 6.01% | 4.11% | Pass (goal not met in 2 of 3 runs) |
+| NFR-004 peak memory, 1,000 added sockets | ≤ 150 MB (goal ≤ 100 MB) | 70.7 MB | 71.2 MB* | 72.2 MB | Pass (goal met) |
+| NFR-005 longest frame, 5,000 added sockets, 60 refreshes | ≤ 100 ms (goal ≤ 50 ms) | 18.0 ms (1296×704) | 16.1 ms (1848×1043) | 22.7 ms* (1848×1043) | Pass (goal met) |
+| NFR-006 network sockets, 300 s | 0 `AF_INET`/`AF_INET6` | 0 | 0 | 0 | Pass (3 `AF_UNIX` sockets: X11 and system services) |
+
+\* Repeated runs: the first attempts produced no result because the test window was
+resized or closed by hand during the run. The window was not maximised to exactly
+1920×1080 as NFR-005 specifies (no tool to maximise it automatically); the largest run
+used 1848×1043 on that display.
 
 ## 13. Decisions Requiring Approval
 
