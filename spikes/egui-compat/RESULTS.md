@@ -29,7 +29,8 @@ Intel i7-8565U with integrated graphics (Mesa `iris` driver), Rust 1.100.0.
 | Frame time of `ui()` (CPU only, 61 frames, 5,000-row table) | median 1.6 ms, p95 2.2 ms, max 16.6 ms (first frame). Indicative only; NFR-005 is measured in M3 with real data. |
 | Network sockets (NFR-006, `strace -f -e trace=socket,connect`) | 0 `AF_INET`/`AF_INET6`. 4 `AF_UNIX`: D-Bus session bus (accessibility) and `nscd`. |
 | Release binary size | 17 MB (unstripped). |
-| Keyboard and mouse input, text rendering | **Pending manual confirmation** (see below). |
+| Text rendering (Product Owner screenshot, 2026-11-27) | Window, table header and rows render correctly; Latin with diacritics, Greek, Cyrillic and IPv6 text render correctly. **The symbol ⚠ (U+26A0) renders as an empty box**: it is not in egui's bundled `default_fonts`. |
+| Keyboard and mouse input, scrolling to row 5,000 | **Pending manual confirmation.** The screenshot shows the initial state (empty field, `clicks: 0`). |
 
 ## Findings
 
@@ -44,7 +45,11 @@ Intel i7-8565U with integrated graphics (Mesa `iris` driver), Rust 1.100.0.
    lookup could cause network traffic. Possible M3 mitigation: ensure
    `XDG_CACHE_HOME` (or `MESA_SHADER_CACHE_DIR`) is set before the GL context is
    created. Decision needed in M3.
-3. **Wayland support is compiled in** (loaded at run time only if used). Formal Wayland
+3. **Missing symbol glyphs.** egui's bundled fonts lack symbols such as ⚠. Options
+   for M3: avoid such symbols in the UI (text labels instead), bundle a font with the
+   needed glyphs (licence must be MIT-compatible), or enable eframe's `system_fonts`
+   feature. Decision needed in M3; recommended: text labels, no extra font.
+4. **Wayland support is compiled in** (loaded at run time only if used). Formal Wayland
    testing remains postponed (D18).
 
 ## Manual Check (Product Owner)
