@@ -1,0 +1,14 @@
+# ADR-0003 compatibility spike: isolated workspace, not part of SilentWire.
+# Renderer per ADR-0003: OpenGL (glow); X11 only (current session, D18).
+[workspace]
+
+[package]
+name = "egui-compat-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "x11", "wayland", "default_fonts", "accesskit"] }
+egui_extras = { version = "0.37", default-features = false }

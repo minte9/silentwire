@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/silentwire-core", "crates/silentwire-probe"]
+# Technical spikes are separate workspaces and never part of the product build.
+exclude = ["spikes"]
 
 [workspace.package]
 version = "0.1.0"
