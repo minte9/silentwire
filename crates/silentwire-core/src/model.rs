@@ -160,6 +160,48 @@ pub struct Socket {
     /// Kernel socket inode; `None` when the kernel reports 0, meaning the socket
     /// cannot be attributed to a process.
     pub inode: Option<u64>,
+    /// Processes holding this socket, as far as they are observable.
+    pub processes: Processes,
+}
+
+/// A process holding a socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    /// Process ID.
+    pub pid: u32,
+    /// Process name from `/proc/<pid>/comm` (at most 15 bytes, chosen by the process
+    /// itself). Untrusted: display layers must escape it.
+    pub name: String,
+}
+
+/// Which processes hold a socket (FR-001: zero, one or multiple; never duplicated).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Processes {
+    /// The socket has no inode (timewait minisockets, request and orphaned sockets),
+    /// so no process can hold it.
+    NotAttributable,
+    /// No observable process holds the socket: its processes belong to other users or
+    /// are protected, or it was closed or passed on during the scan. Display as unknown.
+    Unobserved,
+    /// One or more observable processes hold the socket, sorted by PID, no duplicates.
+    Observed(Vec<Process>),
+}
+
+/// Statistics of the process scan, so consumers can explain unknown processes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProcessScan {
+    /// Process directories found in `/proc`.
+    pub processes: usize,
+    /// Processes whose open sockets were read.
+    pub readable: usize,
+    /// Processes whose file descriptors or process information could not be read or
+    /// parsed (mostly other users' and protected processes).
+    pub inaccessible: usize,
+    /// Processes that exited, or whose PID was reused, during the scan.
+    pub vanished: usize,
+    /// Set when the scan could not be performed completely (for example, the process
+    /// directory could not be listed); process information is then incomplete.
+    pub failure: Option<String>,
 }
 
 /// A kernel socket table read by the collector.
@@ -253,18 +295,21 @@ pub struct Snapshot {
     pub sockets: Vec<Socket>,
     /// One entry per source table, in [`SourceFile::ALL`] order.
     pub sources: Vec<SourceStatus>,
+    /// Statistics of the process scan.
+    pub process_scan: ProcessScan,
 }
 
 impl Snapshot {
-    /// `true` if any source table failed or was truncated, i.e. the snapshot is
-    /// incomplete.
+    /// `true` if any source table failed or was truncated, or the process scan failed,
+    /// i.e. the snapshot is incomplete.
     pub fn has_failures(&self) -> bool {
-        self.sources.iter().any(|s| {
-            matches!(
-                s.outcome,
-                SourceOutcome::Failed(_) | SourceOutcome::Truncated { .. }
-            )
-        })
+        self.process_scan.failure.is_some()
+            || self.sources.iter().any(|s| {
+                matches!(
+                    s.outcome,
+                    SourceOutcome::Failed(_) | SourceOutcome::Truncated { .. }
+                )
+            })
     }
 }
 
@@ -307,6 +352,24 @@ mod tests {
         assert_eq!(State::from_code(0), State::Unknown(0));
         assert_eq!(State::from_code(13), State::Unknown(13));
         assert_eq!(State::from_code(255).label(), "UNKNOWN(255)");
+    }
+
+    #[test]
+    fn process_scan_failure_alone_makes_snapshot_incomplete() {
+        let mut snapshot = Snapshot {
+            sockets: vec![],
+            sources: vec![SourceStatus {
+                file: SourceFile::Tcp,
+                outcome: SourceOutcome::Read {
+                    sockets: 0,
+                    parse_errors: 0,
+                },
+            }],
+            process_scan: ProcessScan::default(),
+        };
+        assert!(!snapshot.has_failures());
+        snapshot.process_scan.failure = Some("cannot list /proc".into());
+        assert!(snapshot.has_failures());
     }
 
     #[test]

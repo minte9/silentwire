@@ -19,7 +19,8 @@ use std::path::PathBuf;
 
 use common::TempDir;
 use silentwire_core::{
-    Collector, IpFamily, Owner, Protocol, Socket, SourceFile, SourceOutcome, SourceStatus, State,
+    Collector, IpFamily, Owner, Process, ProcessScan, Processes, Protocol, Socket, SourceFile,
+    SourceOutcome, SourceStatus, State,
 };
 
 fn fixtures() -> PathBuf {
@@ -53,7 +54,23 @@ fn sock(
         state,
         owner,
         inode,
+        // Default before attribution; observed processes are set per test.
+        processes: match inode {
+            None => Processes::NotAttributable,
+            Some(_) => Processes::Unobserved,
+        },
     }
+}
+
+fn observed(list: &[(u32, &str)]) -> Processes {
+    Processes::Observed(
+        list.iter()
+            .map(|&(pid, name)| Process {
+                pid,
+                name: name.to_string(),
+            })
+            .collect(),
+    )
 }
 
 #[test]
@@ -63,9 +80,9 @@ fn collects_every_fixture_socket_with_owners() {
     let remote = Some("198.51.100.7:443");
 
     let snapshot =
-        Collector::with_paths(fixtures().join("proc_net"), fixtures().join("passwd")).snapshot();
+        Collector::with_paths(fixtures().join("proc"), fixtures().join("passwd")).snapshot();
 
-    let expected = vec![
+    let mut expected = vec![
         // tcp
         sock(
             Tcp,
@@ -185,7 +202,22 @@ fn collects_every_fixture_socket_with_owners() {
             Some(501),
         ),
     ];
+    // Process attribution from fixtures/proc/<pid>/fd (all other inodes: unobserved).
+    expected[0].processes = observed(&[(1000, "cupsd")]);
+    expected[2].processes = observed(&[(2000, "server"), (2001, "server")]); // shared
+    expected[10].processes = observed(&[(3000, "py thon")]);
+    expected[11].processes = observed(&[(3000, "py thon")]);
     assert_eq!(snapshot.sockets, expected);
+    assert_eq!(
+        snapshot.process_scan,
+        ProcessScan {
+            processes: 4,
+            readable: 4,
+            inaccessible: 0,
+            vanished: 0,
+            failure: None
+        }
+    );
 
     let read = |sockets, parse_errors| SourceOutcome::Read {
         sockets,
@@ -219,9 +251,10 @@ fn collects_every_fixture_socket_with_owners() {
 fn missing_ipv6_tables_are_reported_absent() {
     let dir = TempDir::new();
     for name in ["tcp", "udp"] {
+        fs::create_dir_all(dir.path().join("net")).unwrap();
         fs::copy(
-            fixtures().join("proc_net").join(name),
-            dir.path().join(name),
+            fixtures().join("proc").join("net").join(name),
+            dir.path().join("net").join(name),
         )
         .unwrap();
     }
@@ -235,11 +268,9 @@ fn missing_ipv6_tables_are_reported_absent() {
 
 #[test]
 fn missing_passwd_file_shows_uids_without_usernames() {
-    let snapshot = Collector::with_paths(
-        fixtures().join("proc_net"),
-        fixtures().join("does-not-exist"),
-    )
-    .snapshot();
+    let snapshot =
+        Collector::with_paths(fixtures().join("proc"), fixtures().join("does-not-exist"))
+            .snapshot();
     assert_eq!(snapshot.sockets[0].owner, known(0, None));
     assert_eq!(snapshot.sockets[0].owner.display_name(), "0");
 }
@@ -263,6 +294,6 @@ fn missing_proc_net_directory_is_reported_as_failure() {
 
 #[test]
 fn uid_zero_resolves_to_root_with_the_real_password_file() {
-    let snapshot = Collector::with_paths(fixtures().join("proc_net"), "/etc/passwd").snapshot();
+    let snapshot = Collector::with_paths(fixtures().join("proc"), "/etc/passwd").snapshot();
     assert_eq!(snapshot.sockets[0].owner, known(0, Some("root")));
 }

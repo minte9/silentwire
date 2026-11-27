@@ -243,3 +243,133 @@ fn live_snapshot_reads_all_tables_without_parse_errors() {
         }
     }
 }
+
+// ---- M2: process attribution ----
+
+fn my_process() -> silentwire_core::Process {
+    let name = std::fs::read_to_string("/proc/self/comm").unwrap();
+    silentwire_core::Process {
+        pid: std::process::id(),
+        name: name.trim_end_matches('\n').to_string(),
+    }
+}
+
+#[test]
+fn own_listener_is_attributed_to_this_process() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let expected = silentwire_core::Processes::Observed(vec![my_process()]);
+    // Another test may spawn a child concurrently; between fork and exec that child
+    // briefly holds copies of all our descriptors. Retry a few times.
+    let mut last = None;
+    for _ in 0..20 {
+        let snapshot = Collector::new().snapshot();
+        let socket = find_one(&snapshot, Protocol::Tcp, addr, None);
+        if socket.processes == expected {
+            assert!(snapshot.process_scan.readable >= 1);
+            return;
+        }
+        last = Some(socket.processes);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("expected {expected:?}, last seen {last:?}");
+}
+
+/// Kills and reaps a child process when dropped, even if the test panics.
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn socket_shared_with_child_process_is_listed_once_with_both_processes() {
+    use std::os::fd::OwnedFd;
+    use std::process::{Command, Stdio};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    // The child inherits a duplicate of the listening socket as its standard input.
+    let shared: OwnedFd = listener.try_clone().unwrap().into();
+    let child = ChildGuard(
+        Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::from(shared))
+            .spawn()
+            .expect("spawn sleep"),
+    );
+
+    // Wait until the child has exec'd (its comm becomes "sleep").
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let child_pid = child.0.id();
+    let child_comm = format!("/proc/{child_pid}/comm");
+    while std::fs::read_to_string(&child_comm)
+        .map(|c| c.trim() != "sleep")
+        .unwrap_or(true)
+    {
+        assert!(Instant::now() < deadline, "child did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let snapshot = Collector::new().snapshot();
+    drop(child);
+
+    let found = find(&snapshot, Protocol::Tcp, addr, None);
+    assert_eq!(found.len(), 1, "socket must be listed once: {found:?}");
+    let mut expected = vec![
+        my_process(),
+        silentwire_core::Process {
+            pid: child_pid,
+            name: "sleep".to_string(),
+        },
+    ];
+    expected.sort_by_key(|p| p.pid);
+    assert_eq!(
+        found[0].processes,
+        silentwire_core::Processes::Observed(expected)
+    );
+}
+
+#[test]
+fn root_owned_sockets_are_not_attributed_when_unprivileged() {
+    if current_uid() == 0 {
+        eprintln!("skipping: running as root");
+        return;
+    }
+    let snapshot = Collector::new().snapshot();
+    let root_sockets: Vec<&Socket> = snapshot
+        .sockets
+        .iter()
+        .filter(|s| s.inode.is_some() && matches!(s.owner, Owner::Known { uid: 0, .. }))
+        .collect();
+    if root_sockets.is_empty() {
+        eprintln!("skipping: no root-owned socket on this system");
+        return;
+    }
+    for socket in root_sockets {
+        assert_eq!(
+            socket.processes,
+            silentwire_core::Processes::Unobserved,
+            "{socket:?}"
+        );
+    }
+    // With /proc mounted hidepid=2, other users' processes are not even listed, so
+    // they cannot be counted as inaccessible; the sockets are still unobserved.
+    if snapshot.process_scan.inaccessible == 0 {
+        eprintln!("note: no inaccessible processes counted (hidepid?)");
+    }
+}
+
+#[test]
+fn sockets_without_inode_are_not_attributable() {
+    let snapshot = Collector::new().snapshot();
+    for socket in snapshot.sockets.iter().filter(|s| s.inode.is_none()) {
+        assert_eq!(
+            socket.processes,
+            silentwire_core::Processes::NotAttributable
+        );
+    }
+}

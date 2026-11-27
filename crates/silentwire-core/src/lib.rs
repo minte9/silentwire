@@ -1,7 +1,8 @@
 //! SilentWire core library: socket collection and analysis without GUI dependencies.
 //!
 //! The entry point is [`Collector`], which reads the kernel socket tables in
-//! `/proc/net`, resolves socket owners from `/etc/passwd`, and returns a [`Snapshot`].
+//! `/proc/net`, resolves socket owners from `/etc/passwd`, attributes sockets to the
+//! observable processes in `/proc/<pid>/fd`, and returns a [`Snapshot`].
 //!
 //! ```no_run
 //! let mut collector = silentwire_core::Collector::new();
@@ -19,11 +20,13 @@
 mod collect;
 mod model;
 mod owner;
+mod process;
 mod procnet;
 #[cfg(test)]
 mod testutil;
 
 pub use collect::Collector;
 pub use model::{
-    IpFamily, Owner, Protocol, Snapshot, Socket, SourceFile, SourceOutcome, SourceStatus, State,
+    IpFamily, Owner, Process, ProcessScan, Processes, Protocol, Snapshot, Socket, SourceFile,
+    SourceOutcome, SourceStatus, State,
 };

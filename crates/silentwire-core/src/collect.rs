@@ -7,9 +7,10 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::model::{
-    IpFamily, Owner, Protocol, Snapshot, Socket, SourceFile, SourceOutcome, SourceStatus,
+    IpFamily, Owner, Processes, Protocol, Snapshot, Socket, SourceFile, SourceOutcome, SourceStatus,
 };
 use crate::owner::UserDirectory;
+use crate::process::{self, RealFs};
 use crate::procnet::{RawSocket, parse_table};
 
 /// Upper bound on the bytes read from one socket table (about 400,000 sockets).
@@ -88,7 +89,7 @@ pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<String, ReadError>
 /// repeated collection.
 #[derive(Debug)]
 pub struct Collector {
-    proc_net: PathBuf,
+    proc_root: PathBuf,
     users: UserDirectory,
     table_limit: u64,
 }
@@ -100,16 +101,17 @@ impl Default for Collector {
 }
 
 impl Collector {
-    /// Collector for the live system (`/proc/net` and `/etc/passwd`).
+    /// Collector for the live system (`/proc` and `/etc/passwd`).
     pub fn new() -> Self {
-        Collector::with_paths("/proc/net", "/etc/passwd")
+        Collector::with_paths("/proc", "/etc/passwd")
     }
 
-    /// Collector reading socket tables from `proc_net_dir` and usernames from
-    /// `passwd_file`. Intended for tests and diagnostics.
-    pub fn with_paths(proc_net_dir: impl Into<PathBuf>, passwd_file: impl Into<PathBuf>) -> Self {
+    /// Collector reading socket tables from `<proc_root>/net`, processes from
+    /// `<proc_root>/<pid>`, and usernames from `passwd_file`. Intended for tests and
+    /// diagnostics.
+    pub fn with_paths(proc_root: impl Into<PathBuf>, passwd_file: impl Into<PathBuf>) -> Self {
         Collector {
-            proc_net: proc_net_dir.into(),
+            proc_root: proc_root.into(),
             users: UserDirectory::new(passwd_file.into()),
             table_limit: MAX_TABLE_BYTES,
         }
@@ -134,7 +136,7 @@ impl Collector {
         let mut seen: HashSet<(Protocol, IpFamily, u64)> = HashSet::new();
 
         for file in SourceFile::ALL {
-            let path = self.proc_net.join(file.file_name());
+            let path = self.proc_root.join("net").join(file.file_name());
             let outcome = match read_prefix(&path, self.table_limit) {
                 Ok(prefix) => {
                     let table = parse_table(&prefix.text, file.family());
@@ -167,7 +169,24 @@ impl Collector {
             };
             sources.push(SourceStatus { file, outcome });
         }
-        Snapshot { sockets, sources }
+
+        // Attribute sockets to processes by joining on the inode.
+        let wanted: HashSet<u64> = sockets.iter().filter_map(|s| s.inode).collect();
+        let attribution = process::scan(&RealFs, &self.proc_root, &wanted);
+        for socket in &mut sockets {
+            socket.processes = match socket.inode {
+                None => Processes::NotAttributable,
+                Some(inode) => match attribution.by_inode.get(&inode) {
+                    Some(list) => Processes::Observed(list.clone()),
+                    None => Processes::Unobserved,
+                },
+            };
+        }
+        Snapshot {
+            sockets,
+            sources,
+            process_scan: attribution.scan,
+        }
     }
 
     fn to_socket(&self, file: SourceFile, raw: RawSocket) -> Socket {
@@ -189,6 +208,8 @@ impl Collector {
             state: raw.state,
             owner,
             inode: (raw.inode != 0).then_some(raw.inode),
+            // Filled in after the process scan.
+            processes: Processes::Unobserved,
         }
     }
 }
@@ -198,6 +219,13 @@ mod tests {
     use super::*;
     use crate::testutil::TempDir;
     use std::fs;
+
+    /// Creates `<dir>/net` for socket tables.
+    fn net(dir: &TempDir) -> PathBuf {
+        let net = dir.path().join("net");
+        fs::create_dir_all(&net).unwrap();
+        net
+    }
 
     const LINE: &str = "   0: 0100007F:0035 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1\n";
 
@@ -274,8 +302,8 @@ mod tests {
         let numbered: String = (1..=10)
             .map(|i| LINE.replace(" 1 1\n", &format!(" {i} 1\n")))
             .collect();
-        fs::write(dir.path().join("tcp"), &numbered).unwrap();
-        fs::write(dir.path().join("udp"), LINE).unwrap();
+        fs::write(net(&dir).join("tcp"), &numbered).unwrap();
+        fs::write(net(&dir).join("udp"), LINE).unwrap();
         let mut collector = Collector::with_paths(dir.path(), dir.path().join("passwd"));
         collector.table_limit = LINE.len() as u64 * 3 + 5;
         let snapshot = collector.snapshot();
@@ -302,8 +330,8 @@ mod tests {
     #[test]
     fn duplicate_inode_within_a_table_is_listed_once() {
         let dir = TempDir::new();
-        fs::write(dir.path().join("tcp"), LINE.repeat(2)).unwrap();
-        fs::write(dir.path().join("udp"), LINE).unwrap();
+        fs::write(net(&dir).join("tcp"), LINE.repeat(2)).unwrap();
+        fs::write(net(&dir).join("udp"), LINE).unwrap();
         let snapshot = Collector::with_paths(dir.path(), dir.path().join("passwd")).snapshot();
         // The UDP socket with the same inode is a different socket (other protocol).
         assert_eq!(snapshot.sockets.len(), 2);
@@ -319,7 +347,7 @@ mod tests {
     #[test]
     fn missing_ipv4_table_is_a_failure_but_missing_ipv6_is_absent() {
         let dir = TempDir::new();
-        fs::write(dir.path().join("udp"), LINE).unwrap();
+        fs::write(net(&dir).join("udp"), LINE).unwrap();
         let snapshot = Collector::with_paths(dir.path(), dir.path().join("passwd")).snapshot();
         assert_eq!(
             snapshot.sources[0].outcome,

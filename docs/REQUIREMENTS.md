@@ -4,7 +4,7 @@
 
 **Priority:** Must have
 
-**Status:** Approved (2026-11-27, with owning UID and username clarification; scope, shared-socket and username clarifications 2026-11-27; known limitations extended after M1, 2026-11-27)
+**Status:** Approved (2026-11-27, with owning UID and username clarification; scope, shared-socket and username clarifications 2026-11-27; known limitations extended after M1 and M2, validation updated after M2, 2026-11-27)
 
 ### User Story
 
@@ -47,12 +47,14 @@ permissions and connection timing:
 
 - **Socket list:** compare against `ss -tuna`. Differences must be explainable by
   sockets opening or closing between the two snapshots.
-- **Process information:** compare against `sudo ss -tunap`. Process information is
-  expected to match for processes owned by the current user, except processes that
-  restrict access to their file descriptors (for example `gnome-keyring-daemon`,
-  `ssh-agent`); for those and for other users' processes the application may show
-  unknown. A socket shared by several processes appears once with all observable
-  processes, as in `ss -p`.
+- **Process information:** compare against unprivileged `ss -tunap` (pass
+  criterion), which is subject to the same permissions as the application: the
+  process sets must match for every socket. A socket shared by several processes
+  appears once with all observable processes, as in `ss -p`. Processes of other users
+  and processes that restrict access to their file descriptors (for example
+  `gnome-keyring-daemon`, `ssh-agent`) are shown as unknown. A comparison with
+  `sudo ss -tunap` is optional and informational only, and requires separate approval
+  because it is a privileged command.
 - **Owner:** compare UIDs against `ss -tunae` (`uid:` field; `ss` omits `uid:0`) and
   usernames against `/etc/passwd`.
 
@@ -69,6 +71,14 @@ The socket tables are not read atomically: the four tables are read one after an
 The network device a socket is bound to (shown by `ss` as `%lo`, for example) is not available from the kernel socket tables and is not displayed.
 
 Address decoding relies on the kernel's native byte order and has been tested on x86_64 only.
+
+Process names are the kernel's short process name (`comm`, at most 15 bytes). It may be truncated, and a process can set it itself, for example to imitate another program.
+
+The listed processes are the observable holders of a socket, not necessarily all holders: processes of other users, protected processes, and descriptors being passed between processes are not shown.
+
+Process information reflects the moment of the scan; a socket passed to another process, or a process that starts a different program, after the scan is shown correctly only at the next refresh.
+
+Sockets are matched to processes by kernel inode number, which the kernel does not guarantee to be unique. In rare cases a connection could be attributed to an observable process that holds a different socket (for example a Unix socket) with the same number. `ss` has the same limitation.
 
 Usernames are resolved from `/etc/passwd` only (ADR-0006). Accounts not defined there (for example systemd dynamic users or directory-service users) are shown by numeric UID.
 
@@ -162,7 +172,9 @@ These conditions apply to every NFR below (details in `docs/DEVELOPMENT.md` §4)
 - Release build on the reference machine (i7-8565U, 15 GiB, Ubuntu 20.04, kernel 5.4,
   GNOME on X11), on mains power.
 - Each measurement runs 3 times; the **worst** run is reported and must pass.
-- Each report records the commit hash, `uptime` load and the CPU frequency governor.
+- Each report records the commit hash, `uptime` load, the CPU frequency governor and,
+  from M2 on, the total number of open file descriptors of the current user's
+  readable processes (process attribution cost scales with it).
 - "Added sockets" means sockets created by `scripts/socket-load.py --count N` in addition
   to the machine's normal sockets. The script creates N loopback TCP sockets in total and
   prints the number actually created.

@@ -21,8 +21,8 @@ Usage: silentwire-probe [--bench N | --help]
                   and print duration statistics.
   --help          Show this help.
 
-Exit status: 0 success, 1 a socket table could not be read completely or output failed,
-2 invalid arguments.
+Exit status: 0 success, 1 the snapshot is incomplete (a socket table or the process
+scan failed) or output failed, 2 invalid arguments.
 ";
 
 const MAX_BENCH_RUNS: usize = 10_000;
@@ -124,7 +124,9 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
         _ if failed => {
-            eprintln!("silentwire-probe: one or more socket tables could not be read completely");
+            eprintln!(
+                "silentwire-probe: the snapshot is incomplete (socket table or process scan)"
+            );
             ExitCode::from(1)
         }
         _ => ExitCode::SUCCESS,

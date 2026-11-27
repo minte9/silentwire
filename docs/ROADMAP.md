@@ -7,7 +7,7 @@ Detailed milestone plans live in `docs/plans/`.
 |---|---|---|---|---|
 | M0 — Foundations | ADRs, architecture, roadmap, development standards, reviewer agents, draft FR-002/FR-003, performance NFRs, license | — | — | Done (accepted 2026-11-27) |
 | M1 — Collector | `silentwire-core` socket collection (TCP/UDP, IPv4/IPv6, all states incl. LISTEN and TIME_WAIT, loopback) with owner UID and username; fixture tests; `silentwire-probe` CLI with `--bench`; check, comparison and load scripts | FR-001 (sockets, owner), NFR-001/002 (sockets only), NFR-006 | Rust toolchain and `cargo-deny` (installed) | Done (accepted 2026-11-27) |
-| M2 — Process attribution | Inode → PID/name for accessible processes; explicit unknown; PID-reuse guard | FR-001 (process), NFR-001/002 | M1 | Not started |
+| M2 — Process attribution | Inode → PID/name for accessible processes; explicit unknown; PID-reuse guard | FR-001 (process), NFR-001/002/006 | M1 (done); plan approved | Done (accepted 2026-11-27) |
 | M3 — Desktop UI | Starts with the ADR-0003 compatibility spike. Then egui window, connection table, 2 s background refresh, responsiveness check. **Completes FR-001.** | FR-001, NFR-003/004/005/006 | Successful ADR-0003 spike (approved to run alongside M1, isolated); GUI system packages via `apt` if needed (approval) | Not started |
 | M4 — Filtering | Connection filters | FR-002 | FR-002 approval | Not started |
 | M5 — Detection | Rule engine with explanations | FR-003 | FR-003 approval | Not started |

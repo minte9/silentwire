@@ -31,3 +31,11 @@ Decisions taken by the Product Owner. Architectural decisions are elaborated in
 | D24 | 2026-11-27 | FR-001 known limitations extended (non-atomic reads, bound device, x86_64 byte order). | FR-001 |
 | D25 | 2026-11-27 | egui compatibility spike started (isolated); M2 planning started. | ADR-0003, ROADMAP.md |
 | D26 | 2026-11-27 | ADR-0003 fully accepted after the egui spike; input and rendering confirmed by the Product Owner. | ADR-0003 |
+| D27 | 2026-11-27 | `spike/egui-compat` merged into `master` locally; no push. | ADR-0003 |
+| D28 | 2026-11-27 | M2 plan approved (PID and `comm` only); optional `sudo ss` comparison skipped. | `docs/plans/M2-process-attribution.md` |
+| D29 | 2026-11-27 | Parallel process scan (up to 4 threads, std only) kept: same CPU cost, about half the latency. Delegated to Claude Code. | M2 plan §12, ARCHITECTURE.md |
+| D30 | 2026-11-27 | NFR-001 target unchanged; measurements additionally record the user's open descriptor count. Delegated to Claude Code. | REQUIREMENTS.md (NFR conditions) |
+| D31 | 2026-11-27 | FR-001 process validation uses unprivileged `ss -tunap` as pass criterion; `sudo` comparison optional, needs approval. Delegated to Claude Code. | FR-001 |
+| D32 | 2026-11-27 | FR-001 known limitations extended (comm names, observable holders only, scan moment, inode uniqueness). Delegated to Claude Code. | FR-001 |
+| D33 | 2026-11-27 | Inode-reuse attribution risk documented only; revisit in M5 (detection). Delegated to Claude Code. | FR-001, M2 plan §11 |
+| D34 | 2026-11-27 | M2 accepted and merged into `master` locally; no push. Delegated to Claude Code. | ROADMAP.md |

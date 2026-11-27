@@ -6,10 +6,10 @@
 
 use std::fmt::Write as _;
 
-use silentwire_core::{Owner, Snapshot, Socket, SourceOutcome};
+use silentwire_core::{Owner, Processes, Snapshot, Socket, SourceOutcome};
 
 /// Column header line.
-pub const HEADER: &str = "PROTO STATE LOCAL REMOTE UID USER INODE";
+pub const HEADER: &str = "PROTO STATE LOCAL REMOTE UID USER INODE PROCESS";
 
 /// Escapes a column value: control characters, whitespace and backslashes are
 /// replaced so the value cannot split columns or manipulate a terminal. An empty value
@@ -84,15 +84,39 @@ pub fn socket_line(socket: &Socket) -> String {
         .inode
         .map_or_else(|| "-".to_string(), |inode| inode.to_string());
     format!(
-        "{} {} {} {} {} {} {}",
+        "{} {} {} {} {} {} {} {}",
         socket.protocol.name(),
         socket.state.label(),
         socket.local,
         remote,
         uid,
         sanitize_field(&socket.owner.display_name()),
-        inode
+        inode,
+        processes_field(&socket.processes)
     )
+}
+
+/// Renders the PROCESS column: `-` if not attributable, `unknown` if unobserved,
+/// otherwise `name/pid` entries separated by commas. Commas and slashes in names are
+/// escaped, so a name such as `sshd/1` cannot be read as a different PID.
+pub fn processes_field(processes: &Processes) -> String {
+    match processes {
+        Processes::NotAttributable => "-".to_string(),
+        Processes::Unobserved => "unknown".to_string(),
+        Processes::Observed(list) => list
+            .iter()
+            .map(|p| {
+                format!(
+                    "{}/{}",
+                    sanitize_field(&p.name)
+                        .replace(',', "\\u{2c}")
+                        .replace('/', "\\u{2f}"),
+                    p.pid
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+    }
 }
 
 /// Renders the full snapshot: header, sockets and source status comments.
@@ -108,9 +132,18 @@ pub fn render(snapshot: &Snapshot) -> String {
     out
 }
 
-/// Renders one `#` comment line per source table.
+/// Renders one `#` comment line per source table, plus the process scan summary.
 pub fn render_sources(snapshot: &Snapshot) -> String {
     let mut out = String::new();
+    let scan = &snapshot.process_scan;
+    let _ = writeln!(
+        out,
+        "# processes: {} found, {} readable, {} inaccessible, {} vanished",
+        scan.processes, scan.readable, scan.inaccessible, scan.vanished
+    );
+    if let Some(failure) = &scan.failure {
+        let _ = writeln!(out, "# processes: FAILED: {}", sanitize_text(failure));
+    }
     for source in &snapshot.sources {
         let name = source.file.file_name();
         let _ = match &source.outcome {
@@ -141,7 +174,9 @@ pub fn render_sources(snapshot: &Snapshot) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use silentwire_core::{IpFamily, Protocol, SourceFile, SourceStatus, State};
+    use silentwire_core::{
+        IpFamily, Process, ProcessScan, Protocol, SourceFile, SourceStatus, State,
+    };
 
     fn socket(owner: Owner, remote: Option<&str>, inode: Option<u64>) -> Socket {
         Socket {
@@ -152,6 +187,10 @@ mod tests {
             state: State::Listen,
             owner,
             inode,
+            processes: match inode {
+                None => Processes::NotAttributable,
+                Some(_) => Processes::Unobserved,
+            },
         }
     }
 
@@ -193,7 +232,7 @@ mod tests {
             None,
             Some(48505),
         ));
-        assert_eq!(line, "tcp LISTEN [::1]:631 * 0 root 48505");
+        assert_eq!(line, "tcp LISTEN [::1]:631 * 0 root 48505 unknown");
     }
 
     #[test]
@@ -206,13 +245,16 @@ mod tests {
             Some("[2001:db8::2]:443"),
             Some(1),
         ));
-        assert_eq!(line, "tcp LISTEN [::1]:631 [2001:db8::2]:443 61234 61234 1");
+        assert_eq!(
+            line,
+            "tcp LISTEN [::1]:631 [2001:db8::2]:443 61234 61234 1 unknown"
+        );
     }
 
     #[test]
     fn unknown_owner_and_missing_inode_are_explicit() {
         let line = socket_line(&socket(Owner::Unknown, None, None));
-        assert_eq!(line, "tcp LISTEN [::1]:631 * unknown unknown -");
+        assert_eq!(line, "tcp LISTEN [::1]:631 * unknown unknown - -");
     }
 
     #[test]
@@ -225,13 +267,20 @@ mod tests {
             None,
             None,
         ));
-        assert_eq!(line.split(' ').count(), 7, "{line}");
+        assert_eq!(line.split(' ').count(), 8, "{line}");
         assert!(!line.contains('\n'));
     }
 
     #[test]
     fn sources_are_rendered_as_comments() {
         let snapshot = Snapshot {
+            process_scan: ProcessScan {
+                processes: 10,
+                readable: 4,
+                inaccessible: 5,
+                vanished: 1,
+                failure: None,
+            },
             sockets: vec![],
             sources: vec![
                 SourceStatus {
@@ -261,11 +310,54 @@ mod tests {
         };
         assert_eq!(
             render(&snapshot),
-            "PROTO STATE LOCAL REMOTE UID USER INODE\n\
+            "PROTO STATE LOCAL REMOTE UID USER INODE PROCESS\n\
+             # processes: 10 found, 4 readable, 5 inaccessible, 1 vanished\n\
              # source tcp: read, 3 sockets, 1 parse errors\n\
              # source tcp6: absent\n\
              # source udp: FAILED: read failed: x\\u{a}y\n\
              # source udp6: TRUNCATED at 100 bytes, 2 sockets, 0 parse errors\n"
+        );
+    }
+
+    #[test]
+    fn processes_column_lists_observed_processes_and_escapes_names() {
+        let observed = Processes::Observed(vec![
+            Process {
+                pid: 200,
+                name: "server".into(),
+            },
+            Process {
+                pid: 201,
+                name: "Web Content,x".into(),
+            },
+        ]);
+        assert_eq!(
+            processes_field(&observed),
+            "server/200,Web\\u{20}Content\\u{2c}x/201"
+        );
+        let spoof = Processes::Observed(vec![Process {
+            pid: 4321,
+            name: "sshd/1".into(),
+        }]);
+        assert_eq!(processes_field(&spoof), "sshd\\u{2f}1/4321");
+        assert_eq!(processes_field(&Processes::Unobserved), "unknown");
+        assert_eq!(processes_field(&Processes::NotAttributable), "-");
+    }
+
+    #[test]
+    fn process_scan_failure_is_rendered_escaped() {
+        let snapshot = Snapshot {
+            sockets: vec![],
+            sources: vec![],
+            process_scan: ProcessScan {
+                failure: Some("x\ny".into()),
+                ..ProcessScan::default()
+            },
+        };
+        assert_eq!(
+            render_sources(&snapshot),
+            "# processes: 0 found, 0 readable, 0 inaccessible, 0 vanished\n\
+             # processes: FAILED: x\\u{a}y\n"
         );
     }
 }
