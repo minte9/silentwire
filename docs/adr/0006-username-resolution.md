@@ -1,6 +1,6 @@
 # ADR-0006 — Username Resolution for Socket Owners
 
-**Status:** Proposed — awaiting approval
+**Status:** Accepted
 **Date:** 2026-11-27
 **Requirement:** FR-001 (owning UID and username)
 
@@ -24,19 +24,21 @@ Options:
 | `unsafe` in SilentWire code | No | No (encapsulated in `nix`) |
 | Side effects | Reads one file | Loads the system's NSS modules into the process; on machines configured with LDAP/SSSD, a lookup may contact the directory service |
 
-## Decision (proposed)
+## Decision
 
-Option **A**: parse `/etc/passwd` directly.
+Option **A**: parse `/etc/passwd` directly. No network-dependent name resolution is used.
 
 Option B was initially proposed but conflicts with NFR-006 and the "no network access"
 principle: NSS modules run inside the calling process, and some (for example
 `libnss-ldap`) open network connections themselves. SilentWire could then open network
 sockets on managed machines.
 
-- `/etc/passwd` is re-read only when its modification time changes; results, including
-  failed lookups, are cached for the life of the process.
-- A UID not found in `/etc/passwd` produces an explicit unknown username; the UID is
-  always shown.
+- `/etc/passwd` is re-read only when its modification time or size changes; the parsed
+  UID → name map is kept for the life of the process. If the file becomes unreadable,
+  all usernames are unresolved (UIDs displayed) until it can be read again.
+  (Implementation clarification, 2026-11-27; the decision is unchanged.)
+- If a UID is not found in `/etc/passwd`, the numeric UID is displayed in place of the
+  username.
 - Parsing is a pure function and is tested with fixtures; malformed lines are skipped.
 - Lookups happen on the collector thread, never on the UI thread.
 
@@ -44,7 +46,7 @@ sockets on managed machines.
 
 - No dependency, no `unsafe`, no NSS modules loaded, no network traffic.
 - Accounts provided only through NSS (systemd `DynamicUser=` services, LDAP/SSSD
-  users) show their UID with an unknown username. Validation against
+  users) are displayed by numeric UID. Validation against
   `getent passwd` must account for this.
 - If complete NSS resolution is later preferred, option B can replace A without changing
   the data model, provided NFR-006 is narrowed to exclude administrator-configured NSS

@@ -1,0 +1,333 @@
+//! Snapshot collection: the only module that reads socket tables from disk.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use crate::model::{
+    IpFamily, Owner, Protocol, Snapshot, Socket, SourceFile, SourceOutcome, SourceStatus,
+};
+use crate::owner::UserDirectory;
+use crate::procnet::{RawSocket, parse_table};
+
+/// Upper bound on the bytes read from one socket table (about 400,000 sockets).
+const MAX_TABLE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Why a read failed.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReadError {
+    NotFound,
+    TooLarge { limit: u64 },
+    Io(io::ErrorKind),
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReadError::NotFound => f.write_str("file not found"),
+            ReadError::TooLarge { limit } => write!(f, "file exceeds the {limit}-byte limit"),
+            ReadError::Io(kind) => write!(f, "read failed: {kind}"),
+        }
+    }
+}
+
+/// Text read from a file, possibly cut short at a size limit.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Prefix {
+    pub text: String,
+    /// `true` if the file was longer than the limit. `text` then ends at the last
+    /// complete line within the limit.
+    pub truncated: bool,
+}
+
+/// Reads at most `limit` bytes of a file as text.
+///
+/// Files under `/proc` report a size of 0, so the limit is enforced while reading.
+/// Invalid UTF-8 is replaced rather than rejected.
+pub(crate) fn read_prefix(path: &Path, limit: u64) -> Result<Prefix, ReadError> {
+    let file = File::open(path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => ReadError::NotFound,
+        kind => ReadError::Io(kind),
+    })?;
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| ReadError::Io(e.kind()))?;
+    let truncated = bytes.len() as u64 > limit;
+    if truncated {
+        // Keep only complete lines within the limit; a partial last line would be a
+        // parse error.
+        let within = usize::try_from(limit)
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
+        let end = bytes
+            .get(..within)
+            .and_then(|head| head.iter().rposition(|&b| b == b'\n'))
+            .map_or(0, |i| i + 1);
+        bytes.truncate(end);
+    }
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    Ok(Prefix { text, truncated })
+}
+
+/// Reads a whole file as text, refusing files larger than `limit` bytes.
+pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<String, ReadError> {
+    let prefix = read_prefix(path, limit)?;
+    if prefix.truncated {
+        return Err(ReadError::TooLarge { limit });
+    }
+    Ok(prefix.text)
+}
+
+/// Collects socket snapshots.
+///
+/// Holds the username cache between snapshots, so one collector should be reused for
+/// repeated collection.
+#[derive(Debug)]
+pub struct Collector {
+    proc_net: PathBuf,
+    users: UserDirectory,
+    table_limit: u64,
+}
+
+impl Default for Collector {
+    fn default() -> Self {
+        Collector::new()
+    }
+}
+
+impl Collector {
+    /// Collector for the live system (`/proc/net` and `/etc/passwd`).
+    pub fn new() -> Self {
+        Collector::with_paths("/proc/net", "/etc/passwd")
+    }
+
+    /// Collector reading socket tables from `proc_net_dir` and usernames from
+    /// `passwd_file`. Intended for tests and diagnostics.
+    pub fn with_paths(proc_net_dir: impl Into<PathBuf>, passwd_file: impl Into<PathBuf>) -> Self {
+        Collector {
+            proc_net: proc_net_dir.into(),
+            users: UserDirectory::new(passwd_file.into()),
+            table_limit: MAX_TABLE_BYTES,
+        }
+    }
+
+    /// Reads all socket tables and resolves owners.
+    ///
+    /// Never fails as a whole. Per table:
+    /// - a missing IPv6 table (IPv6 disabled) is [`SourceOutcome::Absent`];
+    /// - a missing IPv4 table or any read error is [`SourceOutcome::Failed`];
+    /// - a table over the size limit is [`SourceOutcome::Truncated`] and its leading
+    ///   sockets are still returned.
+    ///
+    /// The kernel produces each table across several reads, so a socket can appear
+    /// twice under churn; records with the same protocol, family and inode are kept
+    /// only once. Records without an inode (timewait minisockets, request sockets,
+    /// orphaned sockets) cannot be de-duplicated this way and may rarely appear twice.
+    pub fn snapshot(&mut self) -> Snapshot {
+        self.users.refresh();
+        let mut sockets = Vec::new();
+        let mut sources = Vec::with_capacity(SourceFile::ALL.len());
+        let mut seen: HashSet<(Protocol, IpFamily, u64)> = HashSet::new();
+
+        for file in SourceFile::ALL {
+            let path = self.proc_net.join(file.file_name());
+            let outcome = match read_prefix(&path, self.table_limit) {
+                Ok(prefix) => {
+                    let table = parse_table(&prefix.text, file.family());
+                    let before = sockets.len();
+                    for raw in table.sockets {
+                        let socket = self.to_socket(file, raw);
+                        let unique = socket.inode.is_none_or(|inode| {
+                            seen.insert((socket.protocol, socket.family, inode))
+                        });
+                        if unique {
+                            sockets.push(socket);
+                        }
+                    }
+                    let count = sockets.len() - before;
+                    if prefix.truncated {
+                        SourceOutcome::Truncated {
+                            sockets: count,
+                            parse_errors: table.parse_errors,
+                            limit: self.table_limit,
+                        }
+                    } else {
+                        SourceOutcome::Read {
+                            sockets: count,
+                            parse_errors: table.parse_errors,
+                        }
+                    }
+                }
+                Err(ReadError::NotFound) if file.family() == IpFamily::V6 => SourceOutcome::Absent,
+                Err(err) => SourceOutcome::Failed(err.to_string()),
+            };
+            sources.push(SourceStatus { file, outcome });
+        }
+        Snapshot { sockets, sources }
+    }
+
+    fn to_socket(&self, file: SourceFile, raw: RawSocket) -> Socket {
+        // Timewait minisockets (TIME_WAIT and orphaned FIN-WAIT-2) have no owner; the
+        // kernel reports UID 0 for them.
+        let owner = if raw.timewait {
+            Owner::Unknown
+        } else {
+            Owner::Known {
+                uid: raw.uid,
+                username: self.users.username(raw.uid),
+            }
+        };
+        Socket {
+            protocol: file.protocol(),
+            family: file.family(),
+            local: raw.local,
+            remote: raw.remote,
+            state: raw.state,
+            owner,
+            inode: (raw.inode != 0).then_some(raw.inode),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::TempDir;
+    use std::fs;
+
+    const LINE: &str = "   0: 0100007F:0035 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1\n";
+
+    #[test]
+    fn read_bounded_accepts_file_at_limit_and_rejects_larger() {
+        let dir = TempDir::new();
+        let path = dir.path().join("f");
+        fs::write(&path, "12345").unwrap();
+        assert_eq!(read_bounded(&path, 5).as_deref(), Ok("12345"));
+        assert_eq!(
+            read_bounded(&path, 4),
+            Err(ReadError::TooLarge { limit: 4 })
+        );
+    }
+
+    #[test]
+    fn read_prefix_cuts_at_last_complete_line() {
+        let dir = TempDir::new();
+        let path = dir.path().join("f");
+        fs::write(&path, "aa\nbb\ncc\n").unwrap();
+        assert_eq!(
+            read_prefix(&path, 7),
+            Ok(Prefix {
+                text: "aa\nbb\n".into(),
+                truncated: true
+            })
+        );
+        assert_eq!(
+            read_prefix(&path, 9),
+            Ok(Prefix {
+                text: "aa\nbb\ncc\n".into(),
+                truncated: false
+            })
+        );
+    }
+
+    #[test]
+    fn read_prefix_never_returns_more_than_the_limit() {
+        let dir = TempDir::new();
+        let path = dir.path().join("f");
+        // Byte limit+1 is a newline: it must not be included.
+        fs::write(&path, "aa\nbb\ncc\n").unwrap();
+        assert_eq!(
+            read_prefix(&path, 8),
+            Ok(Prefix {
+                text: "aa\nbb\n".into(),
+                truncated: true
+            })
+        );
+    }
+
+    #[test]
+    fn read_bounded_reports_missing_file() {
+        let dir = TempDir::new();
+        assert_eq!(
+            read_bounded(&dir.path().join("nope"), 10),
+            Err(ReadError::NotFound)
+        );
+    }
+
+    #[test]
+    fn read_bounded_reports_other_io_errors() {
+        let dir = TempDir::new();
+        // Reading a directory fails with an error other than NotFound.
+        assert!(matches!(
+            read_bounded(dir.path(), 10),
+            Err(ReadError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn oversized_table_keeps_leading_sockets_and_is_reported_truncated() {
+        let dir = TempDir::new();
+        let numbered: String = (1..=10)
+            .map(|i| LINE.replace(" 1 1\n", &format!(" {i} 1\n")))
+            .collect();
+        fs::write(dir.path().join("tcp"), &numbered).unwrap();
+        fs::write(dir.path().join("udp"), LINE).unwrap();
+        let mut collector = Collector::with_paths(dir.path(), dir.path().join("passwd"));
+        collector.table_limit = LINE.len() as u64 * 3 + 5;
+        let snapshot = collector.snapshot();
+
+        assert!(snapshot.has_failures());
+        assert_eq!(
+            snapshot.sources[0].outcome,
+            SourceOutcome::Truncated {
+                sockets: 3,
+                parse_errors: 0,
+                limit: collector.table_limit
+            }
+        );
+        assert_eq!(
+            snapshot.sources[2].outcome,
+            SourceOutcome::Read {
+                sockets: 1,
+                parse_errors: 0
+            }
+        );
+        assert_eq!(snapshot.sockets.len(), 4);
+    }
+
+    #[test]
+    fn duplicate_inode_within_a_table_is_listed_once() {
+        let dir = TempDir::new();
+        fs::write(dir.path().join("tcp"), LINE.repeat(2)).unwrap();
+        fs::write(dir.path().join("udp"), LINE).unwrap();
+        let snapshot = Collector::with_paths(dir.path(), dir.path().join("passwd")).snapshot();
+        // The UDP socket with the same inode is a different socket (other protocol).
+        assert_eq!(snapshot.sockets.len(), 2);
+        assert_eq!(
+            snapshot.sources[0].outcome,
+            SourceOutcome::Read {
+                sockets: 1,
+                parse_errors: 0
+            }
+        );
+    }
+
+    #[test]
+    fn missing_ipv4_table_is_a_failure_but_missing_ipv6_is_absent() {
+        let dir = TempDir::new();
+        fs::write(dir.path().join("udp"), LINE).unwrap();
+        let snapshot = Collector::with_paths(dir.path(), dir.path().join("passwd")).snapshot();
+        assert_eq!(
+            snapshot.sources[0].outcome,
+            SourceOutcome::Failed("file not found".into())
+        );
+        assert_eq!(snapshot.sources[1].outcome, SourceOutcome::Absent);
+        assert_eq!(snapshot.sources[3].outcome, SourceOutcome::Absent);
+        assert!(snapshot.has_failures());
+        assert_eq!(snapshot.sockets.len(), 1);
+    }
+}

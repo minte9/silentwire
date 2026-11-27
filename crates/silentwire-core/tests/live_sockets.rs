@@ -1,0 +1,245 @@
+//! Live tests against the running kernel, as the current (unprivileged) user.
+//!
+//! Each test opens its own loopback sockets on ephemeral ports and checks that the
+//! collector reports them. IPv6 tests are skipped with a message if `::1` is unavailable.
+
+// Test code: panicking on unexpected state is the intended failure mode.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::io::Read;
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::time::{Duration, Instant};
+
+use silentwire_core::{Collector, IpFamily, Owner, Protocol, Snapshot, Socket, State};
+
+/// Real UID of this process, read from `/proc/self/status` (no `unsafe` needed).
+fn current_uid() -> u32 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with("Uid:")).unwrap();
+    line.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+/// Username for `uid` from `/etc/passwd`, parsed independently of the library.
+fn expected_username(uid: u32) -> Option<String> {
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        (fields.len() >= 3 && fields[2] == uid.to_string()).then(|| fields[0].to_string())
+    })
+}
+
+fn find(
+    snapshot: &Snapshot,
+    protocol: Protocol,
+    local: SocketAddr,
+    remote: Option<SocketAddr>,
+) -> Vec<&Socket> {
+    snapshot
+        .sockets
+        .iter()
+        .filter(|s| s.protocol == protocol && s.local == local && s.remote == remote)
+        .collect()
+}
+
+fn find_one(
+    snapshot: &Snapshot,
+    protocol: Protocol,
+    local: SocketAddr,
+    remote: Option<SocketAddr>,
+) -> Socket {
+    let found = find(snapshot, protocol, local, remote);
+    assert_eq!(
+        found.len(),
+        1,
+        "expected exactly one {protocol:?} socket {local} -> {remote:?}, found {found:?}"
+    );
+    found[0].clone()
+}
+
+fn assert_owned_by_me(socket: &Socket) {
+    let uid = current_uid();
+    assert_eq!(
+        socket.owner,
+        Owner::Known {
+            uid,
+            username: expected_username(uid)
+        }
+    );
+    assert!(socket.inode.is_some(), "owned socket must have an inode");
+}
+
+fn bind_v6(addr: &str) -> Option<TcpListener> {
+    match TcpListener::bind(addr) {
+        Ok(l) => Some(l),
+        Err(e) => {
+            eprintln!("skipping IPv6 test: cannot bind {addr}: {e}");
+            None
+        }
+    }
+}
+
+fn check_tcp_listener_and_pair(listener: TcpListener, family: IpFamily) {
+    let server_addr = listener.local_addr().unwrap();
+    let client = TcpStream::connect(server_addr).unwrap();
+    let (_server, accepted_from) = listener.accept().unwrap();
+    let client_addr = client.local_addr().unwrap();
+    assert_eq!(accepted_from, client_addr);
+
+    let snapshot = Collector::new().snapshot();
+    assert!(!snapshot.has_failures(), "{:?}", snapshot.sources);
+
+    let listen = find_one(&snapshot, Protocol::Tcp, server_addr, None);
+    assert_eq!(listen.state, State::Listen);
+    assert_eq!(listen.family, family);
+    assert_owned_by_me(&listen);
+
+    let client_side = find_one(&snapshot, Protocol::Tcp, client_addr, Some(server_addr));
+    assert_eq!(client_side.state, State::Established);
+    assert_owned_by_me(&client_side);
+
+    let server_side = find_one(&snapshot, Protocol::Tcp, server_addr, Some(client_addr));
+    assert_eq!(server_side.state, State::Established);
+    assert_owned_by_me(&server_side);
+}
+
+#[test]
+fn tcp_ipv4_listener_and_connected_pair() {
+    check_tcp_listener_and_pair(TcpListener::bind("127.0.0.1:0").unwrap(), IpFamily::V4);
+}
+
+#[test]
+fn tcp_ipv6_listener_and_connected_pair() {
+    if let Some(listener) = bind_v6("[::1]:0") {
+        check_tcp_listener_and_pair(listener, IpFamily::V6);
+    }
+}
+
+#[test]
+fn tcp_time_wait_has_unknown_owner_and_no_inode() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server_addr = listener.local_addr().unwrap();
+    let client = TcpStream::connect(server_addr).unwrap();
+    let client_addr = client.local_addr().unwrap();
+    let (mut server, _) = listener.accept().unwrap();
+
+    // The side that closes first enters TIME_WAIT.
+    drop(client);
+    let mut buf = [0u8; 1];
+    assert_eq!(server.read(&mut buf).unwrap(), 0, "server should see EOF");
+    drop(server);
+
+    let mut collector = Collector::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snapshot = collector.snapshot();
+        let found = find(&snapshot, Protocol::Tcp, client_addr, Some(server_addr));
+        if let Some(socket) = found.iter().find(|s| s.state == State::TimeWait) {
+            assert_eq!(socket.owner, Owner::Unknown);
+            assert_eq!(socket.inode, None);
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no TIME_WAIT socket for {client_addr} -> {server_addr}; found {found:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn tcp_orphaned_fin_wait_2_has_unknown_owner() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server_addr = listener.local_addr().unwrap();
+    let client = TcpStream::connect(server_addr).unwrap();
+    let client_addr = client.local_addr().unwrap();
+    // Keep the server side open: after the client closes, it waits in FIN-WAIT-2 for
+    // the server's FIN, as a kernel timewait minisocket (UID 0, inode 0).
+    let (_server, _) = listener.accept().unwrap();
+    drop(client);
+
+    let mut collector = Collector::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snapshot = collector.snapshot();
+        let found = find(&snapshot, Protocol::Tcp, client_addr, Some(server_addr));
+        if let Some(socket) = found.iter().find(|s| s.state == State::FinWait2) {
+            assert_eq!(socket.owner, Owner::Unknown, "{socket:?}");
+            assert_eq!(socket.inode, None);
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no FIN-WAIT-2 socket for {client_addr} -> {server_addr}; found {found:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn check_udp(bind: &str, family: IpFamily) {
+    let unconnected = UdpSocket::bind(bind).unwrap();
+    let peer = UdpSocket::bind(bind).unwrap();
+    let connected = UdpSocket::bind(bind).unwrap();
+    connected.connect(peer.local_addr().unwrap()).unwrap();
+
+    let snapshot = Collector::new().snapshot();
+
+    let socket = find_one(
+        &snapshot,
+        Protocol::Udp,
+        unconnected.local_addr().unwrap(),
+        None,
+    );
+    assert_eq!(socket.state, State::Close);
+    assert_eq!(socket.state.label(), "UNCONN");
+    assert_eq!(socket.family, family);
+    assert_owned_by_me(&socket);
+
+    let socket = find_one(
+        &snapshot,
+        Protocol::Udp,
+        connected.local_addr().unwrap(),
+        Some(peer.local_addr().unwrap()),
+    );
+    assert_eq!(socket.state, State::Established);
+    assert_owned_by_me(&socket);
+}
+
+#[test]
+fn udp_ipv4_unconnected_and_connected() {
+    check_udp("127.0.0.1:0", IpFamily::V4);
+}
+
+#[test]
+fn udp_ipv6_unconnected_and_connected() {
+    if UdpSocket::bind("[::1]:0").is_err() {
+        eprintln!("skipping IPv6 test: cannot bind [::1]:0");
+        return;
+    }
+    check_udp("[::1]:0", IpFamily::V6);
+}
+
+#[test]
+fn live_snapshot_reads_all_tables_without_parse_errors() {
+    let snapshot = Collector::new().snapshot();
+    for source in &snapshot.sources {
+        match &source.outcome {
+            silentwire_core::SourceOutcome::Read { parse_errors, .. } => {
+                assert_eq!(*parse_errors, 0, "{:?}", source.file)
+            }
+            silentwire_core::SourceOutcome::Absent => {
+                eprintln!("note: {:?} absent on this system", source.file)
+            }
+            silentwire_core::SourceOutcome::Failed(reason) => {
+                panic!("{:?} failed: {reason}", source.file)
+            }
+            silentwire_core::SourceOutcome::Truncated { .. } => {
+                panic!("{:?} unexpectedly truncated", source.file)
+            }
+        }
+    }
+}

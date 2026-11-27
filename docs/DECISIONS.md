@@ -19,3 +19,14 @@ Decisions taken by the Product Owner. Architectural decisions are elaborated in
 | D12 | 2026-11-27 | FR-001 approved with owning UID and username, missing values explicit. | FR-001 |
 | D13 | 2026-11-27 | `master` remains the default branch. | — |
 | D14 | 2026-11-27 | Delegation and approval policy adopted. | CLAUDE.md |
+| D15 | 2026-11-27 | M0 accepted and merged into `master` locally; no push. | — |
+| D16 | 2026-11-27 | Usernames from `/etc/passwd` only; unresolved usernames display the numeric UID; no network-dependent name resolution. | ADR-0006, FR-001 |
+| D17 | 2026-11-27 | A socket has zero, one or multiple observable owning processes; socket records are not duplicated. | FR-001 |
+| D18 | 2026-11-27 | Support the current desktop session (GNOME on X11) first; postpone cross-session compatibility testing. | ADR-0003 |
+| D19 | 2026-11-27 | FR-001 covers observable TCP/UDP sockets in the current network namespace, subject to OS permissions and snapshot timing. | FR-001 |
+| D20 | 2026-11-27 | Early GUI spike approved as isolated; no GUI dependencies in `silentwire-core`; GUI system packages need approval. | ADR-0003 |
+| D21 | 2026-11-27 | Install rustup, stable Rust and `cargo-deny` with `--no-modify-path`; shell startup files are not modified. | `docs/plans/M1-collector.md` |
+| D22 | 2026-11-27 | NFR-001 to NFR-006 approved; M1 started on `m1-collector`. | REQUIREMENTS.md |
+| D23 | 2026-11-27 | M1 accepted and merged into `master` locally; no push. | ROADMAP.md |
+| D24 | 2026-11-27 | FR-001 known limitations extended (non-atomic reads, bound device, x86_64 byte order). | FR-001 |
+| D25 | 2026-11-27 | egui compatibility spike started (isolated); M2 planning started. | ADR-0003, ROADMAP.md |

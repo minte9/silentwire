@@ -1,0 +1,29 @@
+//! SilentWire core library: socket collection and analysis without GUI dependencies.
+//!
+//! The entry point is [`Collector`], which reads the kernel socket tables in
+//! `/proc/net`, resolves socket owners from `/etc/passwd`, and returns a [`Snapshot`].
+//!
+//! ```no_run
+//! let mut collector = silentwire_core::Collector::new();
+//! let snapshot = collector.snapshot();
+//! for socket in &snapshot.sockets {
+//!     println!("{} {} {}", socket.protocol.name(), socket.local, socket.state.label());
+//! }
+//! ```
+//!
+//! The library runs unprivileged (ADR-0001), executes no external commands and opens
+//! no network sockets (NFR-006).
+
+#![forbid(unsafe_code)]
+
+mod collect;
+mod model;
+mod owner;
+mod procnet;
+#[cfg(test)]
+mod testutil;
+
+pub use collect::Collector;
+pub use model::{
+    IpFamily, Owner, Protocol, Snapshot, Socket, SourceFile, SourceOutcome, SourceStatus, State,
+};

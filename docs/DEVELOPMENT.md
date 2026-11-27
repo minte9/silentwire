@@ -48,7 +48,8 @@ first failure.
 ### Code-level rules enforced by the compiler
 
 - `#![forbid(unsafe_code)]` in every SilentWire crate. Any exception requires an ADR.
-- Clippy lints `unwrap_used`, `expect_used` and `panic` are denied in non-test code.
+- Clippy lints `unwrap_used`, `expect_used`, `panic` and `indexing_slicing` are denied in
+  non-test code; `missing_docs` warns (an error under `-D warnings`).
 - The toolchain version is pinned in `rust-toolchain.toml`; changing it requires
   approval.
 
@@ -99,7 +100,8 @@ mains power, because the reference machine is a general-purpose laptop.
 - **CPU usage:** `scripts/measure-process.sh <pid> <seconds>` reads
   `/proc/<pid>/stat` at start and end and reports average CPU as a percentage of
   one core, and peak resident memory (`VmHWM`) from `/proc/<pid>/status`.
-- **Repetition:** each measurement is run 3 times; the report states the worst run.
+- **Repetition:** each measurement is run 3 times; the report states the worst run, and
+  the worst run must meet the target.
 - **Results:** recorded in the milestone completion report with the commit hash.
 
 Tools introduced here (`silentwire-probe --bench`, the two scripts) are implemented in

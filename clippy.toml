@@ -1,0 +1,5 @@
+# Panicking helpers are acceptable inside #[test] functions only.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

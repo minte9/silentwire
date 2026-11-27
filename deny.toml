@@ -1,0 +1,57 @@
+# cargo-deny policy (docs/DEVELOPMENT.md §2, ADR-0005).
+# Run with `cargo deny check`. The advisories check downloads the RustSec database.
+
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+# Vulnerabilities are always errors; the following make the other checks explicit.
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+ignore = []
+
+[licenses]
+# MIT-compatible permissive licenses only.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+# The allow list anticipates future dependencies; unused entries are not an error.
+unused-allowed-license = "allow"
+exceptions = []
+
+[licenses.private]
+# Workspace crates are not published but are still checked against the allow list.
+ignore = false
+
+[bans]
+# Duplicate versions are common in GUI dependency trees (M3); warn only.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+# Tripwire for NFR-006 (no network access): network client and TLS crates are banned.
+deny = [
+    { crate = "reqwest", reason = "NFR-006: SilentWire makes no network connections" },
+    { crate = "ureq", reason = "NFR-006: SilentWire makes no network connections" },
+    { crate = "hyper", reason = "NFR-006: SilentWire makes no network connections" },
+    { crate = "curl", reason = "NFR-006: SilentWire makes no network connections" },
+    { crate = "openssl-sys", reason = "NFR-006: SilentWire makes no network connections" },
+    { crate = "rustls", reason = "NFR-006: SilentWire makes no network connections" },
+]
+skip = []
+skip-tree = []
+
+[sources]
+# crates.io is the only allowed source.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

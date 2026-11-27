@@ -1,9 +1,9 @@
 # M1 — Socket Collector: Implementation Plan
 
-**Status:** Proposed — awaiting Product Owner approval
+**Status:** Approved (2026-11-27)
 **Requirements:** FR-001 (sockets and owner parts), NFR-001 and NFR-002 (sockets only), NFR-006 (probe)
 **Architecture review:** findings from the M0 architecture review are incorporated (see the M0 completion report).
-**Branch:** `m1-collector` (created from `master` after M0 is merged)
+**Branch:** `m1-collector` (created from `master` after M0 was merged)
 
 ## 1. Scope
 
@@ -98,11 +98,9 @@ pub struct Socket {
 }
 
 pub enum Owner {
-    Known { uid: u32, username: Username },
+    Known { uid: u32, username: Option<String> },  // None: display the numeric UID
     Unknown,                         // e.g. TIME_WAIT sockets have no owner
 }
-
-pub enum Username { Known(String), Unknown }
 ```
 
 `Option`/`enum` types force every consumer (probe now, GUI later) to handle missing
@@ -115,8 +113,10 @@ Definitions:
   IPv4, `tcp6`/`udp6` = IPv6). IPv4-mapped addresses in IPv6 sockets
   (`::ffff:192.0.2.1`) keep family V6 and are displayed in that mapped form, as `ss`
   does. A V6 listener on `::` may also accept IPv4 connections.
-- **Owner unknown** applies to TIME_WAIT sockets, for which the kernel always reports
-  UID 0. Other states keep the reported UID, even when the inode is 0.
+- **Owner unknown** applies to kernel timewait minisockets: TIME_WAIT sockets and
+  orphaned FIN-WAIT-2 sockets printed in the 12-field timewait layout, for which the
+  kernel always reports UID 0 and inode 0. Other states keep the reported UID, even
+  when the inode is 0 (orphaned full sockets, request sockets).
 
 ### Snapshot and error behaviour
 
@@ -231,8 +231,9 @@ Table-driven tests covering:
   produce `State::Unknown(code)`, never a panic.
 - UDP state mapping (`07` → UNCONN, `01` → ESTAB).
 - Remote address `0.0.0.0:0` / `[::]:0` → `remote: None`.
-- TIME_WAIT sockets → `Owner::Unknown`, not root. Other states with inode 0
-  (e.g. FIN_WAIT) keep their UID and get `inode: None`.
+- Timewait minisockets (TIME_WAIT, FIN-WAIT-2 in 12-field layout) → `Owner::Unknown`,
+  not root. Orphaned full sockets and request sockets with inode 0 keep their UID and
+  get `inode: None`.
 - Header line skipped; empty file; trailing whitespace.
 - Malformed lines (missing fields, invalid hexadecimal, wrong address length, overflow)
   are skipped and counted in the snapshot's parse-error counter; the remaining lines
@@ -240,7 +241,7 @@ Table-driven tests covering:
 - `/etc/passwd` parsing: normal entries, comments, blank lines, malformed lines
   (skipped), duplicate UIDs (first entry wins, as in `getent`), non-UTF-8 bytes
   (replaced, not panicking).
-- Username cache: unknown UID → `Username::Unknown`; the file is re-read only when its
+- Username cache: UID not in `/etc/passwd` → `username: None` (displayed as the UID); the file is re-read only when its
   modification time changes.
 
 ### Fixture tests (`tests/parse_fixtures.rs`)
@@ -303,8 +304,10 @@ id -u                          # expected: non-zero
 2. Normalises all listings to `protocol state local remote owner`, removing the
    `%interface` suffix that `ss` adds for sockets bound to a device (not available in
    `/proc/net`).
-3. Interprets `ss` owners: a `uid:<n>` field means UID n; no `uid:` field with a
-   non-zero inode means UID 0 (`ss` omits `uid:0`); TIME_WAIT means unknown owner.
+3. Interprets `ss` owners: a `uid:<n>` field means UID n; a `timer:(timewait,...)`
+   field means a timewait minisocket with unknown owner; otherwise UID 0 (`ss` omits
+   `uid:0`). SYN-RECV owners are not compared (`/proc` shows the listener's UID, `ss`
+   none).
 4. Treats sockets present in **both** probe runs as stable, and reports every stable
    socket that is missing from `ss` or has a different state or owner.
 
@@ -319,7 +322,7 @@ id -u                          # expected: non-zero
    the reference machine (sockets not present in both probe runs are excluded as
    timing effects).
 5. UIDs match `ss -tunae` (via `compare-ss.sh`); usernames match `getent passwd` for
-   every UID present in `/etc/passwd`, and are explicitly unknown otherwise.
+   every UID present in `/etc/passwd`; other UIDs are displayed numerically.
 6. The probe runs as a normal user. Neither crate executes external commands
    (verified by review).
 7. Malformed input never causes a panic (verified by tests).
@@ -364,17 +367,40 @@ UI criteria in M3.
 - Only the current network namespace is visible (no container sockets).
 - TIME_WAIT sockets have no owner; their owner is shown as unknown.
 - The device a socket is bound to (shown by `ss` as `%lo`) is not available.
-- Usernames for accounts that exist only through NSS (systemd dynamic users,
-  LDAP/SSSD) are shown as unknown, with their UID (ADR-0006).
+- Accounts that exist only through NSS (systemd dynamic users, LDAP/SSSD) are
+  displayed by numeric UID (ADR-0006).
 - Address decoding uses the kernel's native byte order; tested on x86_64 only.
+- Records without an inode (timewait minisockets, request sockets, orphaned sockets)
+  are not de-duplicated and may rarely appear twice while the table changes during
+  reading.
+- Owner names that are literally `0`-style numbers or `unknown` look the same as the
+  UID fallback and the unknown marker in the probe output.
 - No process information until M2.
 
-## 12. Decisions Requiring Approval
+## 12. Implementation Notes and Deviations
 
-1. ADR-0006: username resolution from `/etc/passwd` (option A, recommended) or via
-   NSS with `nix` (option B, requires narrowing NFR-006).
-2. Installing `rustup`, the stable Rust toolchain and `cargo-deny`, using the commands
-   in section 6.
-3. Whether `rustup` may add `~/.cargo/bin` to `PATH` by editing `~/.profile` and
-   `~/.bashrc` (recommended: no; use `. "$HOME/.cargo/env"` when needed).
-4. Starting M1 on branch `m1-collector` after M0 is merged.
+- The public API is `Collector::new()` / `Collector::snapshot()` instead of a free
+  function `collect_snapshot()`, so the username cache persists between snapshots.
+- `error.rs` was not needed: `Collector::snapshot()` never fails as a whole and
+  per-table failures are reported as `SourceOutcome::Failed(reason)`.
+- After review: a table over the size limit is reported as
+  `SourceOutcome::Truncated` and its leading sockets are kept, instead of discarding
+  the whole table; records are de-duplicated by (protocol, family, inode).
+- After review: orphaned FIN-WAIT-2 sockets are also timewait minisockets with UID 0
+  and are shown with an unknown owner (confirmed on the reference machine).
+- The probe additionally escapes invisible Unicode format characters (bidirectional
+  overrides, zero-width characters) and rejects non-UTF-8 arguments.
+- `deny.toml` bans network-client and TLS crates as a tripwire for NFR-006.
+- `compare-ss.sh` takes four listings per round (probe, ss, probe, ss) and checks
+  stable sockets in both directions, and it also compares inode numbers, which makes
+  the match stricter than planned.
+- `scripts/socket-load.py` creates exactly N sockets (an extra listener is added when
+  N is even).
+- Rust 1.100.0 is pinned; rustup downloaded it once more under its version name
+  although the same version was installed as `stable`.
+
+## 13. Decisions
+
+All decisions required for M1 were taken on 2026-11-27 (`docs/DECISIONS.md` D15–D22):
+`/etc/passwd` username resolution with UID fallback, toolchain and `cargo-deny`
+installation without modifying shell startup files, approved NFRs, and the start of M1.

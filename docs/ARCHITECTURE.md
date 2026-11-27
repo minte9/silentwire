@@ -37,18 +37,28 @@ Development scripts live in `scripts/` (`check.sh`, `compare-ss.sh`, `socket-loa
 
 ### 2.1 Collector (`silentwire-core::collect`)
 
+Public API: `Collector::new()` and `Collector::snapshot() -> Snapshot`. A collector is
+reused across snapshots so the username cache persists.
+
 - Reads `/proc/net/tcp`, `/proc/net/tcp6`, `/proc/net/udp`, `/proc/net/udp6`.
 - Produces one record per socket: protocol, IP version, local/remote address and port,
   state, owner UID, socket inode.
 - Parsing is a pure function over file contents and is unit-tested with fixtures.
 - Does not execute external commands.
+- Each table is read with a 64 MiB limit; a larger table is reported as truncated
+  and its leading sockets are still returned. A missing IPv6 table is reported as
+  absent (IPv6 disabled); a missing IPv4 table or any other read failure is reported as
+  failed. Other tables are still returned. Malformed lines are skipped and counted.
+- Records with the same protocol, family and inode are listed once (the kernel can
+  emit a socket twice while the table changes during reading).
 
 ### 2.2 Owner resolver (`silentwire-core::owner`)
 
-- The socket owner UID comes directly from `/proc/net/*`. TIME_WAIT sockets have no
-  owner (the kernel reports UID 0) and are marked unknown.
-- Usernames are resolved from `/etc/passwd` (ADR-0006, proposed). Failure yields an
-  explicit unknown username.
+- The socket owner UID comes directly from `/proc/net/*`. Kernel timewait minisockets
+  (TIME_WAIT and orphaned FIN-WAIT-2 sockets, recognised by their 12-field line) have
+  no owner (the kernel reports UID 0) and are marked unknown.
+- Usernames are resolved from `/etc/passwd` only (ADR-0006). If a UID is not listed
+  there, the numeric UID is displayed in place of the username.
 - A socket inode of 0 means the socket cannot be attributed to a process; it is never
   used as a lookup key (M2).
 
@@ -56,6 +66,8 @@ Development scripts live in `scripts/` (`check.sh`, `compare-ss.sh`, `socket-loa
 
 - Scans `/proc/<pid>/fd/` for `socket:[<inode>]` links to map inodes to PIDs.
 - Reads `/proc/<pid>/comm` for the process name.
+- A socket can be held by zero, one or several processes; the socket record carries
+  the list of all observable processes and is never duplicated.
 - Permission errors are expected and yield "unknown", never a failure of the snapshot.
 - Guards against PID reuse by checking the process start time (`/proc/<pid>/stat`)
   before and after reading.
