@@ -1,6 +1,6 @@
 # ADR-0003 — UI Toolkit: egui (eframe)
 
-**Status:** Accepted, conditional on compatibility validation (see below)
+**Status:** Accepted (compatibility validated 2026-11-27, see `spikes/egui-compat/RESULTS.md`)
 **Date:** 2026-11-27
 
 ## Context
@@ -55,3 +55,13 @@ M3. Installing GUI system packages requires separate approval.
 - Visual style is functional rather than platform-native.
 - egui follows the latest stable Rust closely; the Rust toolchain is installed per-user
   via `rustup`, so this does not depend on Ubuntu packages.
+
+## Validation Result (2026-11-27)
+
+The spike passed on the reference machine with eframe/egui 0.37 and the `glow`
+renderer: no `apt` packages required (Wayland support loaded at run time), all
+run-time libraries from standard Ubuntu runtime packages, idle CPU 0.73% of one core,
+peak memory 72 MB, no network sockets; text rendering, keyboard, mouse and scrolling
+confirmed by the Product Owner. Items carried into M3: eframe 0.37 API changes,
+Mesa's NSS lookup for its shader cache, and missing symbol glyphs (⚠) in the bundled
+fonts.

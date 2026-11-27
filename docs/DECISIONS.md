@@ -30,3 +30,4 @@ Decisions taken by the Product Owner. Architectural decisions are elaborated in
 | D23 | 2026-11-27 | M1 accepted and merged into `master` locally; no push. | ROADMAP.md |
 | D24 | 2026-11-27 | FR-001 known limitations extended (non-atomic reads, bound device, x86_64 byte order). | FR-001 |
 | D25 | 2026-11-27 | egui compatibility spike started (isolated); M2 planning started. | ADR-0003, ROADMAP.md |
+| D26 | 2026-11-27 | ADR-0003 fully accepted after the egui spike; input and rendering confirmed by the Product Owner. | ADR-0003 |

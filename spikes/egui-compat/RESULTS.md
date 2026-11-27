@@ -1,7 +1,7 @@
 # ADR-0003 Compatibility Spike — Results
 
-**Date:** 2026-11-27 · **Branch:** `spike/egui-compat` · **Status:** automated checks
-passed; manual input/text check pending Product Owner confirmation.
+**Date:** 2026-11-27 · **Branch:** `spike/egui-compat` · **Status:** passed. All
+ADR-0003 conditions met; open items for M3 are listed under Findings.
 
 Reference machine: Ubuntu 20.04.6, kernel 5.4, glibc 2.31, GNOME on X11 (`DISPLAY=:0`),
 Intel i7-8565U with integrated graphics (Mesa `iris` driver), Rust 1.100.0.
@@ -30,7 +30,7 @@ Intel i7-8565U with integrated graphics (Mesa `iris` driver), Rust 1.100.0.
 | Network sockets (NFR-006, `strace -f -e trace=socket,connect`) | 0 `AF_INET`/`AF_INET6`. 4 `AF_UNIX`: D-Bus session bus (accessibility) and `nscd`. |
 | Release binary size | 17 MB (unstripped). |
 | Text rendering (Product Owner screenshot, 2026-11-27) | Window, table header and rows render correctly; Latin with diacritics, Greek, Cyrillic and IPv6 text render correctly. **The symbol ⚠ (U+26A0) renders as an empty box**: it is not in egui's bundled `default_fonts`. |
-| Keyboard and mouse input, scrolling to row 5,000 | **Pending manual confirmation.** The screenshot shows the initial state (empty field, `clicks: 0`). |
+| Keyboard and mouse input, scrolling to row 5,000 | Confirmed by the Product Owner (2026-11-27): typing, clicking and scrolling work. |
 
 ## Findings
 
