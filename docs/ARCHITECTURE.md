@@ -12,24 +12,28 @@ after the Ubuntu 20.04 compatibility spike).
 ┌──────────────────────── silentwire (runs as the user) ────────────────────────┐
 │                                                                               │
 │   UI thread (eframe/egui)                 Collector thread                    │
-│   ┌───────────────────────┐   snapshot    ┌─────────────────────────────┐     │
-│   │ table, filters,       │ ◀──channel─── │ every 2 s:                  │     │
-│   │ explanation panel     │               │  1. read socket tables      │     │
-│   └───────────────────────┘               │  2. resolve owners/processes│     │
-│                                           │  3. run detection rules     │     │
+│   ┌───────────────────────┐   latest      ┌─────────────────────────────┐     │
+│   │ draws table and       │◀─ prepared ───│ every 2 s (start to start): │     │
+│   │ status line only;     │   rows slot   │  1. read socket tables      │     │
+│   │ repaints on new data, │               │  2. resolve owners/processes│     │
+│   │ input, or every 1 s   │── stop ──────▶│  3. convert to display rows │     │
+│   └───────────────────────┘               │  4. publish, wake the UI    │     │
 │                                           └─────────────────────────────┘     │
 │                       both use: silentwire-core (library, no GUI)             │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
+Filtering (FR-002, M4) and detection (FR-003, M5) are planned and not yet part of
+this design.
+
 ## 2. Components
 
-The repository will be a Cargo workspace:
+The repository is a Cargo workspace:
 
 | Crate | Type | Responsibility |
 |---|---|---|
-| `silentwire-core` | library | Domain model, socket collection, owner and process resolution, filtering, detection rules. No GUI dependency. Holds most logic and tests. |
-| `silentwire` | binary | egui desktop application: collector thread, UI state, rendering. |
+| `silentwire-core` | library | Domain model, socket collection, owner and process resolution, escaping of untrusted text (`text`); later filtering and detection. No GUI dependency. Holds most logic and tests. |
+| `silentwire` | binary | egui desktop application: collector thread, display conversion, rendering. The only crate with GUI dependencies. |
 | `silentwire-probe` | binary (development tool) | Prints the collected snapshot as text for validating FR-001 against `ss`, and measures snapshot duration (`--bench`). Not packaged. |
 
 Development scripts live in `scripts/` (`check.sh`, `compare-ss.sh`, `socket-load.py`,
@@ -82,24 +86,55 @@ reused across snapshots so the username cache persists.
 - Socket tables are read from `<proc_root>/net`; `Collector::with_paths` takes the
   `/proc` root so the whole pipeline can be tested against a fixture tree.
 
-### 2.4 Detection (`silentwire-core::detect`)
+### 2.4 Detection (`silentwire-core::detect`, planned for M5)
 
 - Pure rules over a snapshot; each finding carries a rule ID, severity and a
-  human-readable explanation. Rules are defined in FR-003 (pending approval).
+  human-readable explanation. Rules are defined in FR-003 (draft).
 - Detection never blocks or modifies traffic.
 
-### 2.5 UI (`silentwire` binary)
+### 2.5 Text escaping (`silentwire-core::text`)
 
-- Holds the latest snapshot and filter state.
-- Renders a virtualised table so cost scales with visible rows.
-- Receives snapshots over a channel and requests a repaint; it never performs I/O.
+- Usernames, process names and error messages are untrusted. Every display layer
+  (probe and desktop application) uses the same functions, which escape control,
+  invisible and direction-changing characters (Unicode default-ignorable and format
+  characters) and backslashes. The desktop application additionally escapes commas
+  in names so a name cannot fake an extra process entry.
+
+### 2.6 Desktop application (`silentwire` binary)
+
+- **Worker** (`worker.rs`): a collector thread owns the `Collector`, takes the first
+  snapshot immediately and then one every 2 seconds measured start to start
+  (ADR-0004), converts it to display rows (`view::prepare`) and publishes the result
+  into a "latest value" slot (a mutex holding the newest prepared snapshot; older
+  ones are overwritten, never queued). It then requests a repaint. Dropping the
+  worker stops the thread via a channel; a snapshot in progress is completed first.
+- **View** (`view.rs`): pure conversion from a snapshot to rows (stable order by
+  protocol, local and remote address, D39) and status text, plus the
+  monitoring-problem messages (start failure, collector stopped, no data or no
+  update for more than 6 seconds). Unit-tested without a window.
+- **App** (`app.rs`): draws a virtualised table (cost scales with visible rows) and a
+  status line, and never performs I/O. It repaints when new data arrives, on user
+  input, and at least once per second for "updated N s ago" and stall detection.
+  Unknown values have hover explanations; truncated cells show their full text on
+  hover.
+- **Frame statistics** (`frame_stats.rs`, `SILENTWIRE_FRAME_STATS=1`): NFR-005
+  measurement from eframe's per-frame CPU time (UI and rendering).
+- **GUI dependencies** (D36–D38): `eframe` and `egui_extras` 0.37 with features
+  `glow` (OpenGL), `x11` and `default_fonts` only — no accessibility support, no
+  Wayland, no clipboard, no persistence. The bundled fonts are licensed OFL-1.1 and
+  Ubuntu Font Licence 1.0 (scoped `deny.toml` exception; texts to be shipped in M6).
+- **Graphics driver:** Mesa's OpenGL driver looks up the current user through NSS
+  (`getpwuid_r`) for its shader cache path when `XDG_CACHE_HOME` is unset (D40).
 
 ## 3. Data Flow
 
-1. The collector thread wakes every 2 seconds (ADR-0004).
-2. It builds a complete snapshot (sockets + owners + process info + findings).
-3. It sends the snapshot to the UI thread and requests a repaint.
-4. The UI replaces its snapshot and re-applies the active filters.
+1. The collector thread takes a snapshot every 2 seconds (ADR-0004): sockets,
+   owners and processes.
+2. It converts the snapshot to display rows and status text, and drops the raw
+   snapshot.
+3. It publishes the prepared result into the latest-value slot and requests a
+   repaint.
+4. The UI picks up the newest result at its next frame and draws it.
 
 ## 4. Permissions
 
@@ -115,11 +150,15 @@ reused across snapshots so the username cache persists.
 
 - No elevated privileges, no `setcap`, no root (ADR-0001).
 - No network access of any kind: no telemetry, updates, DNS lookups or external data
-  (PRODUCT.md §7, `docs/DECISIONS.md` D8).
+  (PRODUCT.md §7, `docs/DECISIONS.md` D8). `deny.toml` bans network-client crates and
+  GUI crates that would open URLs, use the clipboard, D-Bus or write state to disk.
+- X11 offers no isolation between applications of a session: other X clients can
+  read the window contents, and with a remote `DISPLAY` (e.g. `ssh -X`) the window
+  contents travel over the network. This is inherent to X11 (D18).
 - No web view, so no HTML/JavaScript injection surface. Process names and other
   strings from `/proc` are treated as untrusted and displayed as plain text only.
-- No persistence in the MVP; nothing is written to disk except UI preferences if a
-  future requirement adds them.
+- No persistence in the MVP; nothing is written to disk (eframe persistence is
+  disabled).
 - Dependencies are minimised and checked with `cargo deny` (vulnerabilities, licenses,
   sources).
 

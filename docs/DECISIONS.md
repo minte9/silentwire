@@ -39,3 +39,12 @@ Decisions taken by the Product Owner. Architectural decisions are elaborated in
 | D32 | 2026-11-27 | FR-001 known limitations extended (comm names, observable holders only, scan moment, inode uniqueness). Delegated to Claude Code. | FR-001 |
 | D33 | 2026-11-27 | Inode-reuse attribution risk documented only; revisit in M5 (detection). Delegated to Claude Code. | FR-001, M2 plan §11 |
 | D34 | 2026-11-27 | M2 accepted and merged into `master` locally; no push. Delegated to Claude Code. | ROADMAP.md |
+| D35 | 2026-11-27 | M3 plan approved; M3 started on `m3-desktop-ui`. | `docs/plans/M3-desktop-ui.md` |
+| D36 | 2026-11-27 | Add `eframe` and `egui_extras` 0.37 (features `glow`, `x11`, `default_fonts`) to the desktop application crate only. Delegated to Claude Code. | M3 plan §4 |
+| D37 | 2026-11-27 | No accessibility support (`accesskit`) in the MVP: avoids unmaintained `zbus`/`zvariant` crates and the D-Bus connection; revisit later. Delegated to Claude Code. | M3 plan §4 |
+| D38 | 2026-11-27 | `deny.toml` licence exception for `epaint_default_fonts` only: OFL-1.1 and Ubuntu-font-1.0; licence texts to be shipped in M6. Delegated to Claude Code. | M3 plan §4, `deny.toml` |
+| D39 | 2026-11-27 | Stable row order by protocol, local address, remote address (presentation only). Delegated to Claude Code. | M3 plan §2 |
+| D40 | 2026-11-27 | Mesa NSS user lookup documented as a known limitation; reconsidered in M6. Delegated to Claude Code. | M3 plan §5 |
+| D41 | 2026-11-27 | Resource targets revised by the Product Owner: CPU with visible window ≤ 10% of one logical CPU (goal ≤ 5%); background monitoring, future, ≤ 5% (goal ≤ 2%); peak memory ≤ 150 MB (goal ≤ 100 MB); refresh 2 s; UI responsiveness: longest frame ≤ 100 ms (goal ≤ 50 ms), the former 33 ms 95th-percentile limit is dropped. Optimization goals do not decide acceptance. | REQUIREMENTS.md (NFR-003, NFR-004, NFR-005, NFR-007) |
+| D42 | 2026-11-27 | M3 accepted and merged into `master` locally; no push. Delegated to Claude Code. | ROADMAP.md |
+| D43 | 2026-11-27 | FR-001 known limitations extended after M3 (GNOME/X11 only, no accessibility, monitoring stops when the window closes, X11 window exposure, Mesa NSS lookup). Delegated to Claude Code. | FR-001 |

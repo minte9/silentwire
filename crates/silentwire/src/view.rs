@@ -1,0 +1,534 @@
+//! Presentation: converts a snapshot into display rows and status text.
+//!
+//! Pure functions without any GUI dependency. [`prepare`] runs on the collector
+//! thread, once per snapshot, so the UI thread only draws. Everything is unit-tested
+//! without a window. All untrusted text (usernames, process names, error messages) is
+//! escaped with the core's shared escaping function.
+
+use std::time::Duration;
+
+use silentwire_core::text::escape_text;
+use silentwire_core::{Owner, Process, Processes, Snapshot, Socket, SourceOutcome};
+
+/// Shown when a socket has no remote endpoint (listening or unconnected).
+pub const NO_REMOTE: &str = "—";
+
+/// Processes shown in a cell; the rest are summarised and listed on hover.
+pub const MAX_PROCESSES_SHOWN: usize = 3;
+
+/// Processes listed in the hover text of a cell.
+pub const MAX_PROCESSES_IN_HINT: usize = 20;
+
+/// A snapshot older than this (or no snapshot this long after start) is reported.
+pub const STALE_AFTER: Duration = Duration::from_secs(6);
+
+pub const HINT_USER_NO_NAME: &str =
+    "This user ID has no entry in /etc/passwd, so only the number is shown.";
+pub const HINT_USER_UNKNOWN: &str =
+    "A closing connection kept by the kernel (TIME-WAIT or similar). It no longer has an owner.";
+pub const HINT_PROCESS_UNKNOWN: &str = "Held by a process of another user or by a protected process, \
+     which cannot be read without elevated privileges, or the socket changed during the scan.";
+pub const HINT_PROCESS_NONE: &str = "No process holds this socket: it is handled by the kernel \
+     alone (a connection that is closing or still being established).";
+
+/// A table cell: text plus an optional explanation or full text shown on hover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cell {
+    pub text: String,
+    pub hint: Option<String>,
+}
+
+impl Cell {
+    fn with_hint(text: impl Into<String>, hint: impl Into<String>) -> Cell {
+        Cell {
+            text: text.into(),
+            hint: Some(hint.into()),
+        }
+    }
+}
+
+/// One table row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub protocol: &'static str,
+    pub state: String,
+    pub local: String,
+    pub remote: String,
+    pub user: Cell,
+    pub process: Cell,
+}
+
+/// Status line content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// Counts and process scan summary.
+    pub summary: String,
+    /// Shown prominently; empty when the snapshot is complete.
+    pub warnings: Vec<String>,
+}
+
+/// Everything the UI needs for one snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    pub rows: Vec<Row>,
+    pub status: Status,
+}
+
+/// Converts a snapshot for display (runs on the collector thread).
+pub fn prepare(snapshot: &Snapshot) -> Prepared {
+    Prepared {
+        rows: rows(snapshot),
+        status: status(snapshot),
+    }
+}
+
+/// Escapes a name for the GUI: control, invisible and direction-changing characters
+/// and backslashes are escaped (as everywhere), and commas too, so a name cannot fake
+/// an additional entry in a process list. Spaces stay readable.
+///
+/// A name that is empty or only whitespace is shown as `(empty name)`, and leading or
+/// trailing whitespace is escaped, so such names cannot look blank or like another
+/// name.
+pub fn display_name(name: &str) -> String {
+    if name.trim().is_empty() {
+        return format!(
+            "(empty name{})",
+            if name.is_empty() { "" } else { ": whitespace" }
+        );
+    }
+    let escaped = escape_text(name).replace(',', "\\u{2c}");
+    let start = escaped.len() - escaped.trim_start().len();
+    let end = escaped.trim_end().len();
+    let escape_ws = |s: &str| -> String {
+        s.chars()
+            .map(|c| format!("\\u{{{:x}}}", u32::from(c)))
+            .collect()
+    };
+    format!(
+        "{}{}{}",
+        escape_ws(&escaped[..start]),
+        &escaped[start..end],
+        escape_ws(&escaped[end..])
+    )
+}
+
+/// Builds the table rows in a stable order (protocol, local address, remote address,
+/// then inode), so rows do not jump between refreshes.
+pub fn rows(snapshot: &Snapshot) -> Vec<Row> {
+    let mut sockets: Vec<&Socket> = snapshot.sockets.iter().collect();
+    sockets.sort_by_key(|s| (s.protocol.name(), s.local, s.remote, s.inode));
+    sockets.into_iter().map(row).collect()
+}
+
+fn row(socket: &Socket) -> Row {
+    Row {
+        protocol: socket.protocol.name(),
+        state: socket.state.label(),
+        local: socket.local.to_string(),
+        remote: socket
+            .remote
+            .map_or_else(|| NO_REMOTE.to_string(), |r| r.to_string()),
+        user: user_cell(&socket.owner),
+        process: process_cell(&socket.processes),
+    }
+}
+
+/// `name (uid)`, the UID alone if the name is unknown, or `unknown` without an owner.
+pub fn user_cell(owner: &Owner) -> Cell {
+    match owner {
+        Owner::Known {
+            uid,
+            username: Some(name),
+        } => {
+            let name = display_name(name);
+            Cell::with_hint(
+                format!("{name} ({uid})"),
+                format!("User: {name}\nUser ID: {uid}"),
+            )
+        }
+        Owner::Known {
+            uid,
+            username: None,
+        } => Cell::with_hint(uid.to_string(), HINT_USER_NO_NAME),
+        Owner::Unknown => Cell::with_hint("unknown", HINT_USER_UNKNOWN),
+    }
+}
+
+/// `name (pid)` for up to [`MAX_PROCESSES_SHOWN`] processes (the full list on hover),
+/// `unknown`, or `none`.
+pub fn process_cell(processes: &Processes) -> Cell {
+    match processes {
+        Processes::Observed(list) => {
+            let shown: Vec<String> = list
+                .iter()
+                .take(MAX_PROCESSES_SHOWN)
+                .map(|p| format!("{} ({})", display_name(&p.name), p.pid))
+                .collect();
+            let mut text = shown.join(", ");
+            if list.len() > MAX_PROCESSES_SHOWN {
+                text.push_str(&format!(" and {} more", list.len() - MAX_PROCESSES_SHOWN));
+            }
+            Cell::with_hint(text, process_hint(list))
+        }
+        Processes::Unobserved => Cell::with_hint("unknown", HINT_PROCESS_UNKNOWN),
+        Processes::NotAttributable => Cell::with_hint("none", HINT_PROCESS_NONE),
+    }
+}
+
+/// One line per process ("PID 812: sshd"), so the PID is unambiguous even if a name
+/// imitates the "name (pid)" format.
+fn process_hint(list: &[Process]) -> String {
+    let mut lines: Vec<String> = list
+        .iter()
+        .take(MAX_PROCESSES_IN_HINT)
+        .map(|p| format!("PID {}: {}", p.pid, display_name(&p.name)))
+        .collect();
+    if list.len() > MAX_PROCESSES_IN_HINT {
+        lines.push(format!("and {} more", list.len() - MAX_PROCESSES_IN_HINT));
+    }
+    lines.join("\n")
+}
+
+/// Status line for a snapshot.
+pub fn status(snapshot: &Snapshot) -> Status {
+    let scan = &snapshot.process_scan;
+    let count = snapshot.sockets.len();
+    let mut summary = format!(
+        "{count} {} · processes: {} of {} readable",
+        if count == 1 {
+            "connection"
+        } else {
+            "connections"
+        },
+        scan.readable,
+        scan.processes
+    );
+    if scan.inaccessible > 0 {
+        summary.push_str(&format!(
+            "; connections of the other {} (other users or protected processes) show \"unknown\"",
+            scan.inaccessible
+        ));
+    }
+
+    let mut warnings = Vec::new();
+    for source in &snapshot.sources {
+        let file = format!("/proc/net/{}", source.file.file_name());
+        match &source.outcome {
+            SourceOutcome::Failed(reason) => warnings.push(format!(
+                "Warning: could not read {file}: {}. Its connections are missing.",
+                escape_text(reason)
+            )),
+            SourceOutcome::Truncated { sockets, .. } => warnings.push(format!(
+                "Warning: {file} is too large; only its first {sockets} connections are shown."
+            )),
+            SourceOutcome::Read { .. } | SourceOutcome::Absent => {}
+        }
+    }
+    if let Some(failure) = &scan.failure {
+        warnings.push(format!(
+            "Warning: process scan incomplete: {}. Some processes may show \"unknown\".",
+            escape_text(failure)
+        ));
+    }
+    Status { summary, warnings }
+}
+
+/// "updated N s ago".
+pub fn updated_text(age: Duration) -> String {
+    format!("updated {} s ago", age.as_secs())
+}
+
+/// A problem with monitoring itself, if any, in order of severity.
+///
+/// - `start_error`: the collector could not be started;
+/// - `running`: whether the collector thread is alive;
+/// - `since_start`: time since the application started;
+/// - `last_update_age`: age of the snapshot shown, `None` before the first one.
+pub fn monitoring_problem(
+    start_error: Option<&str>,
+    running: bool,
+    since_start: Duration,
+    last_update_age: Option<Duration>,
+) -> Option<String> {
+    if let Some(error) = start_error {
+        return Some(format!(
+            "Error: could not start monitoring: {}",
+            escape_text(error)
+        ));
+    }
+    if !running {
+        return Some(
+            "Error: monitoring stopped unexpectedly. The list below is no longer updated."
+                .to_string(),
+        );
+    }
+    match last_update_age {
+        None if since_start > STALE_AFTER => Some(format!(
+            "Warning: no data received yet after {} seconds.",
+            since_start.as_secs()
+        )),
+        Some(age) if age > STALE_AFTER => {
+            Some(format!("Warning: no update for {} seconds.", age.as_secs()))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use silentwire_core::{IpFamily, ProcessScan, Protocol, SourceFile, SourceStatus, State};
+
+    fn socket(protocol: Protocol, local: &str, remote: Option<&str>, inode: u64) -> Socket {
+        Socket {
+            protocol,
+            family: IpFamily::V4,
+            local: local.parse().unwrap(),
+            remote: remote.map(|r| r.parse().unwrap()),
+            state: State::Established,
+            owner: Owner::Known {
+                uid: 1000,
+                username: Some("alice".into()),
+            },
+            inode: Some(inode),
+            processes: Processes::Unobserved,
+        }
+    }
+
+    fn snapshot(sockets: Vec<Socket>) -> Snapshot {
+        Snapshot {
+            sockets,
+            sources: vec![],
+            process_scan: ProcessScan::default(),
+        }
+    }
+
+    fn procs(list: &[(u32, &str)]) -> Processes {
+        Processes::Observed(
+            list.iter()
+                .map(|&(pid, name)| Process {
+                    pid,
+                    name: name.into(),
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn rows_are_ordered_by_protocol_then_local_then_remote() {
+        let snap = snapshot(vec![
+            socket(Protocol::Udp, "10.0.0.1:53", None, 1),
+            socket(Protocol::Tcp, "10.0.0.2:80", Some("192.0.2.1:9"), 2),
+            socket(Protocol::Tcp, "10.0.0.1:443", Some("192.0.2.2:9"), 3),
+            socket(Protocol::Tcp, "10.0.0.1:443", Some("192.0.2.1:9"), 4),
+        ]);
+        let order: Vec<(String, String)> = rows(&snap)
+            .into_iter()
+            .map(|r| (r.local, r.remote))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ("10.0.0.1:443".into(), "192.0.2.1:9".into()),
+                ("10.0.0.1:443".into(), "192.0.2.2:9".into()),
+                ("10.0.0.2:80".into(), "192.0.2.1:9".into()),
+                ("10.0.0.1:53".into(), NO_REMOTE.into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn order_does_not_depend_on_input_order() {
+        let a = socket(Protocol::Tcp, "10.0.0.1:1", None, 1);
+        let b = socket(Protocol::Tcp, "10.0.0.1:2", None, 2);
+        assert_eq!(
+            rows(&snapshot(vec![a.clone(), b.clone()])),
+            rows(&snapshot(vec![b, a]))
+        );
+    }
+
+    #[test]
+    fn row_shows_protocol_state_and_addresses() {
+        let r = &rows(&snapshot(vec![socket(
+            Protocol::Tcp,
+            "192.0.2.10:44321",
+            Some("198.51.100.7:443"),
+            1,
+        )]))[0];
+        assert_eq!(r.protocol, "tcp");
+        assert_eq!(r.state, "ESTAB");
+        assert_eq!(r.local, "192.0.2.10:44321");
+        assert_eq!(r.remote, "198.51.100.7:443");
+    }
+
+    #[test]
+    fn user_cell_variants() {
+        assert_eq!(
+            user_cell(&Owner::Known {
+                uid: 1000,
+                username: Some("alice".into())
+            }),
+            Cell::with_hint("alice (1000)", "User: alice\nUser ID: 1000")
+        );
+        assert_eq!(
+            user_cell(&Owner::Known {
+                uid: 61234,
+                username: None
+            }),
+            Cell::with_hint("61234", HINT_USER_NO_NAME)
+        );
+        assert_eq!(
+            user_cell(&Owner::Unknown),
+            Cell::with_hint("unknown", HINT_USER_UNKNOWN)
+        );
+    }
+
+    #[test]
+    fn process_cell_variants() {
+        assert_eq!(
+            process_cell(&procs(&[(200, "server"), (201, "server")])),
+            Cell::with_hint(
+                "server (200), server (201)",
+                "PID 200: server\nPID 201: server"
+            )
+        );
+        assert_eq!(
+            process_cell(&Processes::Unobserved),
+            Cell::with_hint("unknown", HINT_PROCESS_UNKNOWN)
+        );
+        assert_eq!(
+            process_cell(&Processes::NotAttributable),
+            Cell::with_hint("none", HINT_PROCESS_NONE)
+        );
+    }
+
+    #[test]
+    fn long_process_lists_are_capped_with_full_list_on_hover() {
+        let many: Vec<(u32, &str)> = (1..=25).map(|pid| (pid, "w")).collect();
+        let cell = process_cell(&procs(&many));
+        assert_eq!(cell.text, "w (1), w (2), w (3) and 22 more");
+        let hint = cell.hint.unwrap();
+        assert_eq!(hint.lines().count(), MAX_PROCESSES_IN_HINT + 1);
+        assert!(hint.starts_with("PID 1: w\n"));
+        assert!(hint.ends_with("PID 20: w\nand 5 more"));
+    }
+
+    #[test]
+    fn names_keep_spaces_but_escape_controls_invisibles_and_commas() {
+        let cell = process_cell(&procs(&[(7, "Isolated Web Co")]));
+        assert_eq!(cell.text, "Isolated Web Co (7)");
+        let evil = process_cell(&procs(&[(7, "fire\u{202E}fox\u{1b}[2J")]));
+        assert_eq!(evil.text, "fire\\u{202e}fox\\u{1b}[2J (7)");
+        // A comma cannot fake a second list entry.
+        let fake = process_cell(&procs(&[(6666, "x (1), sshd")]));
+        assert_eq!(fake.text, "x (1)\\u{2c} sshd (6666)");
+        assert_eq!(fake.hint.unwrap(), "PID 6666: x (1)\\u{2c} sshd");
+        let user = user_cell(&Owner::Known {
+            uid: 1,
+            username: Some("a\u{200B}b".into()),
+        });
+        assert_eq!(user.text, "a\\u{200b}b (1)");
+    }
+
+    #[test]
+    fn status_summarises_counts_and_explains_unknown_processes() {
+        let mut snap = snapshot(vec![socket(Protocol::Tcp, "10.0.0.1:1", None, 1)]);
+        snap.process_scan = ProcessScan {
+            processes: 450,
+            readable: 125,
+            inaccessible: 325,
+            vanished: 0,
+            failure: None,
+        };
+        let s = status(&snap);
+        assert_eq!(
+            s.summary,
+            "1 connection · processes: 125 of 450 readable; \
+             connections of the other 325 (other users or protected processes) show \"unknown\""
+        );
+        assert!(s.warnings.is_empty());
+        snap.sockets
+            .push(socket(Protocol::Tcp, "10.0.0.1:2", None, 2));
+        assert!(status(&snap).summary.starts_with("2 connections · "));
+    }
+
+    #[test]
+    fn incomplete_snapshots_produce_warnings() {
+        let mut snap = snapshot(vec![]);
+        snap.sources = vec![
+            SourceStatus {
+                file: SourceFile::Tcp,
+                outcome: SourceOutcome::Failed("read failed: x\ny".into()),
+            },
+            SourceStatus {
+                file: SourceFile::Tcp6,
+                outcome: SourceOutcome::Absent,
+            },
+            SourceStatus {
+                file: SourceFile::Udp,
+                outcome: SourceOutcome::Truncated {
+                    sockets: 12,
+                    parse_errors: 0,
+                    limit: 100,
+                },
+            },
+        ];
+        snap.process_scan.failure = Some("cannot list /proc".into());
+        assert_eq!(
+            status(&snap).warnings,
+            vec![
+                "Warning: could not read /proc/net/tcp: read failed: x\\u{a}y. Its connections are missing.".to_string(),
+                "Warning: /proc/net/udp is too large; only its first 12 connections are shown.".to_string(),
+                "Warning: process scan incomplete: cannot list /proc. Some processes may show \"unknown\".".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn prepare_combines_rows_and_status() {
+        let snap = snapshot(vec![socket(Protocol::Tcp, "10.0.0.1:1", None, 1)]);
+        let prepared = prepare(&snap);
+        assert_eq!(prepared.rows, rows(&snap));
+        assert_eq!(prepared.status, status(&snap));
+    }
+
+    #[test]
+    fn updated_text_shows_whole_seconds() {
+        assert_eq!(updated_text(Duration::from_millis(1900)), "updated 1 s ago");
+    }
+
+    #[test]
+    fn monitoring_problems_in_order_of_severity() {
+        let s = Duration::from_secs;
+        assert_eq!(
+            monitoring_problem(Some("no threads"), false, s(1), None),
+            Some("Error: could not start monitoring: no threads".into())
+        );
+        assert_eq!(
+            monitoring_problem(None, false, s(100), Some(s(100))),
+            Some(
+                "Error: monitoring stopped unexpectedly. The list below is no longer updated."
+                    .into()
+            )
+        );
+        assert_eq!(monitoring_problem(None, true, s(1), None), None);
+        assert_eq!(
+            monitoring_problem(None, true, s(7), None),
+            Some("Warning: no data received yet after 7 seconds.".into())
+        );
+        assert_eq!(monitoring_problem(None, true, s(60), Some(s(6))), None);
+        assert_eq!(
+            monitoring_problem(None, true, s(60), Some(s(7))),
+            Some("Warning: no update for 7 seconds.".into())
+        );
+    }
+
+    #[test]
+    fn empty_and_padded_names_cannot_look_blank_or_identical() {
+        assert_eq!(display_name(""), "(empty name)");
+        assert_eq!(display_name("   "), "(empty name: whitespace)");
+        assert_eq!(display_name("sshd "), "sshd\\u{20}");
+        assert_eq!(display_name("\u{3000}sshd"), "\\u{3000}sshd");
+        assert_eq!(display_name("Web Content"), "Web Content");
+    }
+}

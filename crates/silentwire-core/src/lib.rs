@@ -24,6 +24,7 @@ mod process;
 mod procnet;
 #[cfg(test)]
 mod testutil;
+pub mod text;
 
 pub use collect::Collector;
 pub use model::{
