@@ -4,15 +4,15 @@
 
 SilentWire is a local-first Ubuntu desktop network security monitoring application.
 
-## Proposed Technology Stack
+## Technology Stack
 
-- Rust
-- Tauri 2
-- Svelte
-- TypeScript
-- SQLite
+- Rust (all components)
+- Native Rust GUI: egui/eframe (pending approval, see `docs/adr/0003-ui-toolkit-egui.md`)
+- Target platform: Ubuntu 20.04 LTS and later, amd64
+- SQLite: deferred until a requirement needs persistence
 
-The final architecture must be approved before implementation.
+See `docs/adr/` for the decisions behind the stack. Tauri, Svelte and TypeScript were
+replaced because Tauri 2 does not support Ubuntu 20.04 (ADR-0002).
 
 ## Source of Truth
 
