@@ -172,7 +172,18 @@ None.
 - DET-004's port list and DET-005's threshold are fixed.
 - Findings are not stored; a short-lived connection's flag disappears with it.
 
-## 10. Decisions Requiring Approval
+## 10. Implementation Notes
+
+- DET-003 and DET-004 name the observed process if there is one ("Process `x` (PID n)
+  listens …"), otherwise "A program" / "A process"; DET-003's explanation adds that the
+  listener may be reachable unless a firewall blocks it.
+- DET-004 treats the IPv6 documentation range (`2001:db8::/32`) as public, because
+  FR-003 does not exclude it; the fixture test shows this.
+- The probe shows rule IDs in a FLAGS column (`-` if none).
+- On the reference machine (2026-11-27): 15 connections flagged, all DET-003 (Docker,
+  xrdp, MySQL and other listeners on all interfaces); no DET-004 findings.
+
+## 11. Decisions Requiring Approval
 
 1. Approve this plan and the start of M5.
 2. **Decision B — performance re-verification** (M4 skipped it, D46):

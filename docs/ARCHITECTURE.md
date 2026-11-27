@@ -16,14 +16,15 @@ after the Ubuntu 20.04 compatibility spike).
 │   │ filter bar, table and │◀─ prepared ───│ every 2 s (start to start): │     │
 │   │ status line; filters  │   rows slot   │  1. read socket tables      │     │
 │   │ use prepared keys;    │               │  2. resolve owners/processes│     │
-│   │ repaint on data/input │── stop ──────▶│  3. rows and filter keys    │     │
-│   └───────────────────────┘               │  4. publish, wake the UI    │     │
+│   │ repaint on data/input │── stop ──────▶│  3. run detection rules     │     │
+│   └───────────────────────┘               │  4. rows and filter keys    │     │
+│                                           │  5. publish, wake the UI    │     │
 │                                           └─────────────────────────────┘     │
 │                       both use: silentwire-core (library, no GUI)             │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Filtering (FR-002) is implemented since M4; detection (FR-003, M5) is planned.
+Filtering (FR-002) is implemented since M4, detection (FR-003) since M5.
 
 ## 2. Components
 
@@ -68,7 +69,8 @@ reused across snapshots so the username cache persists.
 ### 2.3 Process resolver (`silentwire-core::process`)
 
 - Scans `/proc/<pid>/fd/` for `socket:[<inode>]` links to map inodes to PIDs.
-- Reads `/proc/<pid>/comm` for the process name.
+- Reads `/proc/<pid>/comm` for the process name and `/proc/<pid>/exe` for the
+  executable path (DET-001/DET-002).
 - A socket can be held by zero, one or several processes; the socket record carries
   the list of all observable processes and is never duplicated.
 - Permission errors are expected and yield "unknown", never a failure of the snapshot.
@@ -100,11 +102,21 @@ reused across snapshots so the username cache persists.
   filter (`view::VisibleRows`) and recomputes them only when either changes, so
   filters take effect immediately without waiting for a refresh.
 
-### 2.4b Detection (`silentwire-core::detect`, planned for M5)
+### 2.4b Detection (`silentwire-core::detect`, FR-003)
 
-- Pure rules over a snapshot; each finding carries a rule ID, severity and a
-  human-readable explanation. Rules are defined in FR-003 (draft).
-- Detection never blocks or modifies traffic.
+- Runs on the collector thread after process attribution: `detect(&mut Snapshot)`
+  stores `Finding`s (rule, severity, explanation with raw values) in each socket,
+  most severe first.
+- One pure function per rule: DET-001 executable in `/tmp`, `/var/tmp` or `/dev/shm`;
+  DET-002 executable deleted; DET-003 TCP listener on all interfaces; DET-004
+  established connection to a public address (`is_public`) on a port outside the
+  fixed common-ports list; DET-005 a process connected to more than 50 distinct
+  remote addresses. Process-based rules use observed processes only.
+- The executable path comes from `/proc/<pid>/exe` (readlink, read between the two
+  start-time reads); an unreadable link leaves it `Unknown`.
+- Detection never blocks or modifies anything. The window shows findings as
+  "flagged for review" with escaped explanations; `FilterKey` carries a flagged
+  marker for the "Flagged only" filter.
 
 ### 2.5 Text escaping (`silentwire-core::text`)
 
@@ -145,7 +157,7 @@ reused across snapshots so the username cache persists.
 ## 3. Data Flow
 
 1. The collector thread takes a snapshot every 2 seconds (ADR-0004): sockets,
-   owners and processes.
+   owners and processes (with executable paths), then runs the detection rules.
 2. It converts the snapshot to display rows, filter keys and status text, and drops
    the raw snapshot.
 3. It publishes the prepared result into the latest-value slot and requests a
