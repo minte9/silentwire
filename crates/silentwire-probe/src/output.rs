@@ -97,7 +97,8 @@ pub fn socket_line(socket: &Socket) -> String {
 }
 
 /// Renders the PROCESS column: `-` if not attributable, `unknown` if unobserved,
-/// otherwise `name/pid` entries separated by commas (commas in names are escaped).
+/// otherwise `name/pid` entries separated by commas. Commas and slashes in names are
+/// escaped, so a name such as `sshd/1` cannot be read as a different PID.
 pub fn processes_field(processes: &Processes) -> String {
     match processes {
         Processes::NotAttributable => "-".to_string(),
@@ -107,7 +108,9 @@ pub fn processes_field(processes: &Processes) -> String {
             .map(|p| {
                 format!(
                     "{}/{}",
-                    sanitize_field(&p.name).replace(',', "\\u{2c}"),
+                    sanitize_field(&p.name)
+                        .replace(',', "\\u{2c}")
+                        .replace('/', "\\u{2f}"),
                     p.pid
                 )
             })
@@ -132,12 +135,15 @@ pub fn render(snapshot: &Snapshot) -> String {
 /// Renders one `#` comment line per source table, plus the process scan summary.
 pub fn render_sources(snapshot: &Snapshot) -> String {
     let mut out = String::new();
-    let scan = snapshot.process_scan;
+    let scan = &snapshot.process_scan;
     let _ = writeln!(
         out,
         "# processes: {} found, {} readable, {} inaccessible, {} vanished",
         scan.processes, scan.readable, scan.inaccessible, scan.vanished
     );
+    if let Some(failure) = &scan.failure {
+        let _ = writeln!(out, "# processes: FAILED: {}", sanitize_text(failure));
+    }
     for source in &snapshot.sources {
         let name = source.file.file_name();
         let _ = match &source.outcome {
@@ -273,6 +279,7 @@ mod tests {
                 readable: 4,
                 inaccessible: 5,
                 vanished: 1,
+                failure: None,
             },
             sockets: vec![],
             sources: vec![
@@ -328,6 +335,11 @@ mod tests {
             processes_field(&observed),
             "server/200,Web\\u{20}Content\\u{2c}x/201"
         );
+        let spoof = Processes::Observed(vec![Process {
+            pid: 4321,
+            name: "sshd/1".into(),
+        }]);
+        assert_eq!(processes_field(&spoof), "sshd\\u{2f}1/4321");
         assert_eq!(processes_field(&Processes::Unobserved), "unknown");
         assert_eq!(processes_field(&Processes::NotAttributable), "-");
     }

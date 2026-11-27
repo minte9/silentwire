@@ -172,12 +172,12 @@ impl Collector {
 
         // Attribute sockets to processes by joining on the inode.
         let wanted: HashSet<u64> = sockets.iter().filter_map(|s| s.inode).collect();
-        let mut attribution = process::scan(&RealFs, &self.proc_root, &wanted);
+        let attribution = process::scan(&RealFs, &self.proc_root, &wanted);
         for socket in &mut sockets {
             socket.processes = match socket.inode {
                 None => Processes::NotAttributable,
-                Some(inode) => match attribution.by_inode.remove(&inode) {
-                    Some(list) => Processes::Observed(list),
+                Some(inode) => match attribution.by_inode.get(&inode) {
+                    Some(list) => Processes::Observed(list.clone()),
                     None => Processes::Unobserved,
                 },
             };

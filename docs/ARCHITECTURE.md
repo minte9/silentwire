@@ -6,7 +6,7 @@ Status: MVP architecture. Decisions are recorded in `docs/adr/`.
 
 SilentWire is a single desktop process running as the logged-in user (ADR-0001).
 It is written entirely in Rust (ADR-0002) with a native egui UI (ADR-0003, accepted
-subject to Ubuntu 20.04 compatibility validation).
+after the Ubuntu 20.04 compatibility spike).
 
 ```
 ┌──────────────────────── silentwire (runs as the user) ────────────────────────┐
@@ -76,8 +76,9 @@ reused across snapshots so the username cache persists.
   as unknown) or `Observed` (PID and name, sorted by PID). The snapshot reports scan
   statistics (`ProcessScan`: found, readable, inaccessible, vanished).
 - The scan costs one `readlink` per open descriptor of every readable process (about
-  4,000–5,500 on the reference desktop). Up to 4 threads take processes from a shared
-  queue (standard library only); beyond 4 threads no further gain was measured.
+  4,400–5,500 on the reference desktop). Up to 4 threads take processes from a shared
+  queue (standard library only; pending Product Owner decision, see the M2 plan §12).
+  An unreadable `/proc` or a failed worker is reported in `ProcessScan::failure`.
 - Socket tables are read from `<proc_root>/net`; `Collector::with_paths` takes the
   `/proc` root so the whole pipeline can be tested against a fixture tree.
 

@@ -214,7 +214,8 @@ fn collects_every_fixture_socket_with_owners() {
             processes: 4,
             readable: 4,
             inaccessible: 0,
-            vanished: 0
+            vanished: 0,
+            failure: None
         }
     );
 

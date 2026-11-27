@@ -188,7 +188,7 @@ pub enum Processes {
 }
 
 /// Statistics of the process scan, so consumers can explain unknown processes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProcessScan {
     /// Process directories found in `/proc`.
     pub processes: usize,
@@ -199,6 +199,9 @@ pub struct ProcessScan {
     pub inaccessible: usize,
     /// Processes that exited, or whose PID was reused, during the scan.
     pub vanished: usize,
+    /// Set when the scan could not be performed completely (for example, the process
+    /// directory could not be listed); process information is then incomplete.
+    pub failure: Option<String>,
 }
 
 /// A kernel socket table read by the collector.
@@ -297,15 +300,16 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// `true` if any source table failed or was truncated, i.e. the snapshot is
-    /// incomplete.
+    /// `true` if any source table failed or was truncated, or the process scan failed,
+    /// i.e. the snapshot is incomplete.
     pub fn has_failures(&self) -> bool {
-        self.sources.iter().any(|s| {
-            matches!(
-                s.outcome,
-                SourceOutcome::Failed(_) | SourceOutcome::Truncated { .. }
-            )
-        })
+        self.process_scan.failure.is_some()
+            || self.sources.iter().any(|s| {
+                matches!(
+                    s.outcome,
+                    SourceOutcome::Failed(_) | SourceOutcome::Truncated { .. }
+                )
+            })
     }
 }
 

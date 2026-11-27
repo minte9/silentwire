@@ -208,6 +208,15 @@ observe without privileges (informational only; never a pass criterion).
   until the next snapshot.
 - Process names are the 15-byte kernel `comm`, which may be truncated or chosen by the
   process to look like another program.
+- `Observed` lists the observable holders only; unobservable holders (other users,
+  protected processes, descriptors in transit) are not shown, and a process that
+  `exec`s between the link scan and the name read is shown with its new name.
+- Socket inode numbers are not guaranteed unique by the kernel (32-bit counter that
+  can wrap); in rare cases a TCP/UDP socket could share an inode with another socket
+  (e.g. a Unix socket) held by an observable process and be attributed to it. `ss`
+  uses the same matching.
+- A process of the current user holding very many descriptors increases scan time
+  proportionally (no per-process budget).
 
 ## 12. Implementation Notes and Deviations
 
@@ -218,11 +227,39 @@ observe without privileges (informational only; never a pass criterion).
 - The descriptor list is read before the first start-time read, so the ~320
   inaccessible processes fail without reading `stat`. All data used is still read
   between the two start-time reads.
-- Performance: the scan is dominated by one `readlink` per open descriptor of every
-  readable process. It runs on up to 4 threads with a shared work queue
-  (`std::thread::scope`); single-threaded it took about 30 ms at 1,000 added
-  sockets, with 4 threads about 20 ms. More threads gave no further gain (kernel-side
-  serialisation is the likely cause).
+- **Parallel scan (deviation from the approved sequential design; Product Owner
+  decision requested).** The scan is dominated by one `readlink` per open descriptor
+  of every readable process (4,400–5,500 on the reference desktop, varying with
+  running applications). Up to 4 threads take processes from a shared queue
+  (`std::thread::scope`, std only). If a thread cannot be created, the scan continues
+  on fewer threads, always including the calling thread.
+- **Measurements** (reference machine, governor `powersave`, mains power, 1,000 added
+  sockets, `--bench 30` / `--bench 60`):
+
+  | Run | Threads | Median | p95 | CPU per snapshot | Load (1 min) |
+  |---|---|---|---|---|---|
+  | Sequential version, before optimisation | 1 | 21.5–22.0 ms | 22.2–23.5 ms | — | 1.6–2.4 |
+  | Comparison run (`taskset`) | 1 | 21.0–21.8 ms | — | 21.3–23.1 ms | 1.6 |
+  | Comparison run (`taskset`) | 4 | 11.7 ms | — | 22.6–22.8 ms | 1.6 |
+  | 4 threads, busier desktop | 4 | 19.9–21.4 ms | 20.8–35.0 ms | — | 2.0–2.7 |
+  | Final formal run (3×) | 4 | 17.0–17.4 ms | 19.7–24.0 ms | 32.6–35.2 ms | 2.0 |
+  | Final formal run, 10,000 sockets (3×) | 4 | 83.8–90.9 ms | 102.9–117.9 ms | 102.6–103.5 ms | 2.0 |
+  | `ss -tunap` reference (C, same algorithm) | 1 | 20 ms (single run) | — | ~10 ms | 1.6 |
+
+  Threads roughly halve latency at the same CPU cost. NFR-001 passes in the final
+  formal run but was borderline (19.9–21.4 ms median) at higher desktop load: the
+  cost scales with the user's open descriptors, not only with sockets.
+- **Consequence for M3 (NFR-003):** attribution costs roughly 22–35 ms of CPU per
+  snapshot, i.e. about 1.1–1.8% of one core at a 2 s interval, out of the 2% budget
+  for the whole application.
+- **Review fixes:** an unreadable `/proc` root or a failed worker is reported in
+  `ProcessScan::failure` and counted by `has_failures()`; an unparseable `stat` and
+  non-"gone" `readlink` errors make a process inaccessible; each socket is recorded
+  once per process; the join no longer consumes the map; process names escape `/`.
+- Edge cases (inaccessible, vanished, PID reuse, read ordering, error classification)
+  are tested with the simulated file system instead of on-disk fixtures (a mode-000
+  directory cannot be committed); the on-disk fixture tree covers the normal and
+  shared-socket cases.
 - `compare-ss.sh` now uses `ss -tunaep` and compares process sets per socket.
 
 ## 13. Decisions

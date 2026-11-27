@@ -30,6 +30,12 @@
 #     does; no `users:` means `unknown` (inode present) or `-` (no inode). Both tools
 #     run unprivileged and see the same processes.
 #
+# Limitations of the process comparison (they can only cause false FAILs, never false
+# PASSes): names with control or invisible characters are escaped differently by the
+# probe; names containing `"` or `",pid=` are not parsed reliably from ss output.
+# All differences are printed through `cat -v`, so names cannot inject terminal
+# escape sequences.
+#
 # Finally, usernames printed by the probe are checked against /etc/passwd and
 # compared with `getent passwd` for information. Note: `getent` uses the system's
 # NSS configuration, which on LDAP/SSSD machines may contact a directory server.
@@ -69,6 +75,7 @@ normalise_ss() {
             c = substr(s, i, 1)
             if (c == " ") out = out "\\u{20}"
             else if (c == ",") out = out "\\u{2c}"
+            else if (c == "/") out = out "\\u{2f}"
             else if (c == "\\") out = out "\\\\"
             else out = out c
         }
@@ -137,11 +144,11 @@ for round in $(seq 1 "$rounds"); do
         "$(wc -l < "$work/s1")" "$(wc -l < "$work/s2")" "$(wc -l < "$work/stable_ss")" "$a" "$b"
     if [ "$a" -ne 0 ]; then
         echo "  A: stable probe sockets not found identically in ss:"
-        sed 's/^/    /' "$work/missing_in_ss"
+        sed 's/^/    /' "$work/missing_in_ss" | cat -v
     fi
     if [ "$b" -ne 0 ]; then
         echo "  B: stable ss sockets not found identically in probe:"
-        sed 's/^/    /' "$work/missing_in_probe"
+        sed 's/^/    /' "$work/missing_in_probe" | cat -v
     fi
     if [ "$a" -ne 0 ] || [ "$b" -ne 0 ]; then failed=1; fi
     grep '^# source' "$work/p1.raw" | sed 's/^/  /'

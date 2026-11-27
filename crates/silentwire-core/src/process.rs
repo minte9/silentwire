@@ -87,8 +87,13 @@ pub(crate) fn scan(
     proc_root: &Path,
     wanted: &HashSet<u64>,
 ) -> Attribution {
-    let Ok(entries) = fs.read_dir_names(proc_root) else {
-        return Attribution::default();
+    let entries = match fs.read_dir_names(proc_root) {
+        Ok(entries) => entries,
+        Err(err) => {
+            let mut out = Attribution::default();
+            out.scan.failure = Some(format!("cannot list {}: {err}", proc_root.display()));
+            return out;
+        }
     };
     let pids: Vec<(u32, OsString)> = entries
         .into_iter()
@@ -96,22 +101,38 @@ pub(crate) fn scan(
         .collect();
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
-        .min(MAX_SCAN_THREADS);
+        .min(MAX_SCAN_THREADS)
+        .min(pids.len())
+        .max(1);
     let next = AtomicUsize::new(0);
 
+    let mut failure = None;
     let parts: Vec<Attribution> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads.min(pids.len()).max(1))
-            .map(|_| scope.spawn(|| scan_queue(fs, proc_root, wanted, &pids, &next)))
-            .collect();
-        // Workers do not panic (no panicking code paths); a failed join yields an
-        // empty part rather than aborting the snapshot.
-        handles
-            .into_iter()
-            .map(|h| h.join().unwrap_or_default())
-            .collect()
+        let worker = || scan_queue(fs, proc_root, wanted, &pids, &next);
+        let mut handles = Vec::with_capacity(threads);
+        for _ in 1..threads {
+            // Thread creation can fail (e.g. process limits); continue with fewer.
+            match std::thread::Builder::new().spawn_scoped(scope, worker) {
+                Ok(handle) => handles.push(handle),
+                Err(_) => break,
+            }
+        }
+        // The current thread always takes part, so the queue is drained even if no
+        // additional thread could be created.
+        let mut parts = vec![worker()];
+        for handle in handles {
+            match handle.join() {
+                Ok(part) => parts.push(part),
+                // Workers have no panicking code paths; should one panic anyway, the
+                // loss is reported instead of hidden.
+                Err(_) => failure = Some("a process scan worker failed".to_string()),
+            }
+        }
+        parts
     });
 
     let mut out = Attribution::default();
+    out.scan.failure = failure;
     for part in parts {
         out.scan.processes += part.scan.processes;
         out.scan.readable += part.scan.readable;
@@ -160,9 +181,7 @@ fn scan_queue(
 fn scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> PidOutcome {
     match try_scan_pid(fs, dir, wanted) {
         Ok(outcome) => outcome,
-        Err(err) if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(ESRCH) => {
-            PidOutcome::Vanished
-        }
+        Err(err) if is_gone(&err) => PidOutcome::Vanished,
         Err(_) => PidOutcome::Inaccessible,
     }
 }
@@ -175,17 +194,22 @@ fn try_scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> io::Resu
     // Everything used below (link targets, name) is read between the two start-time
     // reads, so it belongs to the process identified by `started`. Descriptor numbers
     // listed before that are only candidates; a missing one is skipped.
-    let Some(started) = start_time(fs, dir)? else {
-        return Ok(PidOutcome::Vanished);
-    };
+    let started = start_time(fs, dir)?;
+    // Each socket is recorded once per process, however many descriptors refer to it.
     let mut inodes = Vec::new();
+    let mut seen = HashSet::new();
     for fd in fds {
-        // A descriptor closed during the scan simply disappears.
-        let Ok(target) = fs.read_link(&fd_dir.join(fd)) else {
-            continue;
+        let target = match fs.read_link(&fd_dir.join(fd)) {
+            Ok(target) => target,
+            // A descriptor closed during the scan simply disappears.
+            Err(err) if is_gone(&err) => continue,
+            // Anything else (e.g. the process became protected) makes the whole
+            // process inaccessible rather than silently partial.
+            Err(err) => return Err(err),
         };
         if let Some(inode) = target.to_str().and_then(parse_socket_link)
             && wanted.contains(&inode)
+            && seen.insert(inode)
         {
             inodes.push(inode);
         }
@@ -197,14 +221,22 @@ fn try_scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> io::Resu
         comm.strip_suffix('\n').unwrap_or(&comm).to_string()
     };
     // If the start time changed, the PID now belongs to a different process.
-    if start_time(fs, dir)? != Some(started) {
+    if start_time(fs, dir)? != started {
         return Ok(PidOutcome::Vanished);
     }
     Ok(PidOutcome::Read { inodes, name })
 }
 
-fn start_time(fs: &impl ProcFs, dir: &Path) -> io::Result<Option<u64>> {
-    Ok(parse_start_time(&fs.read_small(&dir.join("stat"))?))
+/// Start time of the process; an unparseable `stat` is an error (counted as
+/// inaccessible), not a sign that the process exited.
+fn start_time(fs: &impl ProcFs, dir: &Path) -> io::Result<u64> {
+    parse_start_time(&fs.read_small(&dir.join("stat"))?)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unparseable stat"))
+}
+
+/// `true` for errors meaning the process or descriptor no longer exists.
+fn is_gone(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(ESRCH)
 }
 
 /// Parses a `/proc` directory name as a PID (decimal digits only).
@@ -297,8 +329,17 @@ mod tests {
         dirs: HashMap<PathBuf, Vec<OsString>>,
         links: HashMap<PathBuf, PathBuf>,
         files: HashMap<PathBuf, Mutex<Vec<String>>>,
+        /// Errors returned on every access of a path.
         errors: HashMap<PathBuf, io::ErrorKind>,
+        /// Error returned only on the n-th (1-based) access of a path, as a raw OS
+        /// error number.
+        fail_on: HashMap<PathBuf, (usize, i32)>,
+        /// Every access, in order.
+        log: Mutex<Vec<PathBuf>>,
     }
+
+    const EACCES: i32 = 13;
+    const ENOENT: i32 = 2;
 
     fn stat(start: u64) -> String {
         format!("1 (x) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 {start} 20\n")
@@ -329,10 +370,20 @@ mod tests {
             self.errors.insert(PathBuf::from(path), kind);
         }
 
+        fn fail_on(&mut self, path: &str, nth: usize, errno: i32) {
+            self.fail_on.insert(PathBuf::from(path), (nth, errno));
+        }
+
         fn check(&self, path: &Path) -> io::Result<()> {
-            match self.errors.get(path) {
-                Some(kind) => Err(io::Error::from(*kind)),
-                None => Ok(()),
+            let mut log = self.log.lock().unwrap();
+            log.push(path.to_path_buf());
+            let count = log.iter().filter(|p| p.as_path() == path).count();
+            if let Some(kind) = self.errors.get(path) {
+                return Err(io::Error::from(*kind));
+            }
+            match self.fail_on.get(path) {
+                Some(&(nth, errno)) if nth == count => Err(io::Error::from_raw_os_error(errno)),
+                _ => Ok(()),
             }
         }
     }
@@ -403,7 +454,8 @@ mod tests {
                 processes: 3,
                 readable: 3,
                 inaccessible: 0,
-                vanished: 0
+                vanished: 0,
+                failure: None
             }
         );
     }
@@ -463,10 +515,96 @@ mod tests {
         );
         let result = scan(&fs, Path::new("/proc"), &wanted(&[1]));
         assert_eq!(result.scan.processes, 0);
+    }
 
-        let empty = FakeFs::default();
-        let result = scan(&empty, Path::new("/proc"), &wanted(&[1]));
-        assert_eq!(result.scan, ProcessScan::default());
+    #[test]
+    fn unreadable_proc_root_is_reported_as_failure() {
+        let mut fs = FakeFs::default();
+        fs.fail("/proc", io::ErrorKind::PermissionDenied);
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[1]));
+        assert_eq!(result.scan.processes, 0);
+        let failure = result.scan.failure.expect("failure must be reported");
+        assert!(failure.contains("/proc"), "{failure}");
+    }
+
+    #[test]
+    fn links_and_name_are_read_between_the_two_start_time_reads() {
+        let mut fs = FakeFs::default();
+        fs.process(5, "app", &["socket:[10]", "pipe:[1]"]);
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        assert_eq!(result.by_inode.get(&10), Some(&vec![proc(5, "app")]));
+
+        let log = fs.log.lock().unwrap();
+        let positions = |suffix: &str| -> Vec<usize> {
+            log.iter()
+                .enumerate()
+                .filter(|(_, p)| p.starts_with("/proc/5") && p.ends_with(suffix))
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let stats = positions("stat");
+        assert_eq!(stats.len(), 2, "start time must be read twice: {log:?}");
+        let inside = |i: usize| stats[0] < i && i < stats[1];
+        for i in positions("comm") {
+            assert!(inside(i), "comm read outside the guard: {log:?}");
+        }
+        let links: Vec<usize> = log
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.parent() == Some(Path::new("/proc/5/fd")))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(links.len(), 2);
+        assert!(
+            links.iter().all(|&i| inside(i)),
+            "link read outside the guard: {log:?}"
+        );
+    }
+
+    #[test]
+    fn errors_are_classified_by_where_and_how_they_occur() {
+        // (path, nth access, errno, expected outcome)
+        let cases = [
+            ("/proc/5/comm", 1, EACCES, "inaccessible"),
+            ("/proc/5/comm", 1, ENOENT, "vanished"),
+            ("/proc/5/stat", 2, ENOENT, "vanished"), // second start-time read
+            ("/proc/5/stat", 1, ESRCH, "vanished"),
+            ("/proc/5/fd/0", 1, EACCES, "inaccessible"), // became protected
+        ];
+        for (path, nth, errno, expected) in cases {
+            let mut fs = FakeFs::default();
+            fs.process(5, "app", &["socket:[10]"]);
+            fs.fail_on(path, nth, errno);
+            let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+            let got = match (result.scan.inaccessible, result.scan.vanished) {
+                (1, 0) => "inaccessible",
+                (0, 1) => "vanished",
+                other => panic!("unexpected counts {other:?} for {path}"),
+            };
+            assert_eq!(got, expected, "{path} access {nth} errno {errno}");
+            assert!(result.by_inode.is_empty(), "{path}");
+        }
+    }
+
+    #[test]
+    fn unparseable_stat_is_inaccessible_not_vanished() {
+        let mut fs = FakeFs::default();
+        fs.process(5, "app", &["socket:[10]"]);
+        fs.files.insert(
+            PathBuf::from("/proc/5/stat"),
+            Mutex::new(vec!["garbage".to_string()]),
+        );
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        assert_eq!(result.scan.inaccessible, 1);
+        assert_eq!(result.scan.vanished, 0);
+    }
+
+    #[test]
+    fn duplicated_descriptors_record_a_socket_once_per_process() {
+        let mut fs = FakeFs::default();
+        fs.process(5, "app", &["socket:[10]"; 100]);
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        assert_eq!(result.by_inode.get(&10), Some(&vec![proc(5, "app")]));
     }
 
     #[test]

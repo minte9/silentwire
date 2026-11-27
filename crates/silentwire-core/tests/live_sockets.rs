@@ -257,18 +257,32 @@ fn my_process() -> silentwire_core::Process {
 #[test]
 fn own_listener_is_attributed_to_this_process() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let snapshot = Collector::new().snapshot();
-    let socket = find_one(
-        &snapshot,
-        Protocol::Tcp,
-        listener.local_addr().unwrap(),
-        None,
-    );
-    assert_eq!(
-        socket.processes,
-        silentwire_core::Processes::Observed(vec![my_process()])
-    );
-    assert!(snapshot.process_scan.readable >= 1);
+    let addr = listener.local_addr().unwrap();
+    let expected = silentwire_core::Processes::Observed(vec![my_process()]);
+    // Another test may spawn a child concurrently; between fork and exec that child
+    // briefly holds copies of all our descriptors. Retry a few times.
+    let mut last = None;
+    for _ in 0..20 {
+        let snapshot = Collector::new().snapshot();
+        let socket = find_one(&snapshot, Protocol::Tcp, addr, None);
+        if socket.processes == expected {
+            assert!(snapshot.process_scan.readable >= 1);
+            return;
+        }
+        last = Some(socket.processes);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("expected {expected:?}, last seen {last:?}");
+}
+
+/// Kills and reaps a child process when dropped, even if the test panics.
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 #[test]
@@ -280,15 +294,18 @@ fn socket_shared_with_child_process_is_listed_once_with_both_processes() {
     let addr = listener.local_addr().unwrap();
     // The child inherits a duplicate of the listening socket as its standard input.
     let shared: OwnedFd = listener.try_clone().unwrap().into();
-    let mut child = Command::new("sleep")
-        .arg("30")
-        .stdin(Stdio::from(shared))
-        .spawn()
-        .expect("spawn sleep");
+    let child = ChildGuard(
+        Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::from(shared))
+            .spawn()
+            .expect("spawn sleep"),
+    );
 
     // Wait until the child has exec'd (its comm becomes "sleep").
     let deadline = Instant::now() + Duration::from_secs(5);
-    let child_comm = format!("/proc/{}/comm", child.id());
+    let child_pid = child.0.id();
+    let child_comm = format!("/proc/{child_pid}/comm");
     while std::fs::read_to_string(&child_comm)
         .map(|c| c.trim() != "sleep")
         .unwrap_or(true)
@@ -298,15 +315,14 @@ fn socket_shared_with_child_process_is_listed_once_with_both_processes() {
     }
 
     let snapshot = Collector::new().snapshot();
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
 
     let found = find(&snapshot, Protocol::Tcp, addr, None);
     assert_eq!(found.len(), 1, "socket must be listed once: {found:?}");
     let mut expected = vec![
         my_process(),
         silentwire_core::Process {
-            pid: child.id(),
+            pid: child_pid,
             name: "sleep".to_string(),
         },
     ];
@@ -340,7 +356,11 @@ fn root_owned_sockets_are_not_attributed_when_unprivileged() {
             "{socket:?}"
         );
     }
-    assert!(snapshot.process_scan.inaccessible > 0);
+    // With /proc mounted hidepid=2, other users' processes are not even listed, so
+    // they cannot be counted as inaccessible; the sockets are still unobserved.
+    if snapshot.process_scan.inaccessible == 0 {
+        eprintln!("note: no inaccessible processes counted (hidepid?)");
+    }
 }
 
 #[test]
