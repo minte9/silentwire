@@ -119,7 +119,7 @@ As an Ubuntu user, I want to filter the connection list so that I can focus on t
 
 - Saving filters between application restarts.
 - Filtering by hostname or geographic location (no DNS or GeoIP in the MVP).
-- A filter for flagged connections; it is considered together with detection (FR-003, M5).
+- A filter for flagged connections; it is specified in FR-003 (M5).
 - Sorting by column; the table keeps its fixed order (D39).
 
 ---
@@ -128,7 +128,7 @@ As an Ubuntu user, I want to filter the connection list so that I can focus on t
 
 **Priority:** Must have
 
-**Status:** Draft — awaiting Product Owner approval
+**Status:** Approved (2026-11-27, with executable path collection and changes 2–7, D48)
 
 ### User Story
 
@@ -136,18 +136,39 @@ As an Ubuntu user, I want potentially suspicious network activity to be highligh
 
 ### General Acceptance Criteria
 
-- Each flagged connection shows a visual indicator in the connection list.
-- Each finding shows the rule identifier, a severity (Info or Warning), and a plain-language explanation containing the concrete values that triggered it.
+- Each flagged connection shows an indicator in the connection list, as text ("Warning" or "Info"), not as a symbol.
+- Each finding shows the rule identifier, a severity (Info or Warning), and a plain-language explanation containing the concrete values that triggered it; explanations are shown on hover over the indicator.
 - Findings are re-evaluated on every refresh and disappear when the condition no longer holds.
 - Detection uses only locally available data. No external services or downloaded lists.
 - Detection never blocks, terminates, or modifies traffic or processes.
 - The interface uses neutral wording ("flagged for review"), not "malicious" or "safe".
-- A rule that needs process information is skipped for connections whose process is unknown, and does not produce a finding.
+- Rules that need process information use only observable processes (FR-001). A connection whose process is unknown is never flagged by such a rule.
+- The user can filter the list to flagged connections only (extends FR-002).
+- Names and paths shown in explanations are escaped like all other untrusted text.
 
-### Proposed Rules
+### Data Collected for Detection
 
-| ID | Severity | Condition | Example explanation |
-|---|---|---|---|
+- For each observable process, the path of its executable (`/proc/<pid>/exe`), including whether the file was deleted. Like file descriptors, it is readable only for the current user's non-protected processes; otherwise it is unknown and DET-001/DET-002 do not apply.
+
+### Rules
+
+| ID | Severity | Condition | Applies to | Example explanation |
+|---|---|---|---|---|
+| DET-001 | Warning | The process executable is located in `/tmp`, `/var/tmp` or `/dev/shm` (or below). | All sockets of that process | "Process `x` (PID 1234) runs from `/tmp/x`. Programs in temporary directories are a common sign of downloaded or dropped code." |
+| DET-002 | Warning | The process executable was deleted from disk while still running (including programs running only from memory). | All sockets of that process | "Process `x` (PID 1234) is running from a file that no longer exists on disk (`/usr/bin/x (deleted)`)." |
+| DET-003 | Info | A TCP socket listens on all interfaces (`0.0.0.0` or `::`), making it reachable from other machines on the network, subject to firewall rules. | That listening socket | "A program listens on port 8080 on all network interfaces." |
+| DET-004 | Info | An established connection to a **public** remote address uses a remote port that is not in the common-ports list. Not public: loopback, private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), link-local (`169.254.0.0/16`, `fe80::/10`), shared (`100.64.0.0/10`), multicast, unspecified; IPv4-mapped addresses are judged as IPv4. | That connection | "Process `x` is connected to 203.0.113.5 on port 4444, which is not a commonly used service port." |
+| DET-005 | Warning | A single process has established connections to more than 50 distinct remote IP addresses in one snapshot. | That process's established connections | "Process `x` (PID 1234) is connected to 74 different remote addresses." |
+
+Common-ports list (DET-004): 22, 53, 80, 443, 853, 993, 995, 465, 587, 123, 5353.
+
+### Rules Considered and Not Proposed
+
+- **Unknown process with an external connection:** without elevated privileges this would flag most system services, producing noise.
+- **Known-bad IP or domain lists:** require external data (excluded by D8).
+- **UDP sockets bound to all interfaces:** normal for services such as mDNS; excluded from DET-003 to avoid noise.
+
+---|---|---|---|
 | DET-001 | Warning | The process executable is located in a world-writable temporary directory (`/tmp`, `/var/tmp`, `/dev/shm`). | "Process `x` (PID 1234) runs from `/tmp/x`. Programs in temporary directories are a common sign of downloaded or dropped code." |
 | DET-002 | Warning | The process executable was deleted from disk while still running. | "Process `x` (PID 1234) is running from a file that no longer exists on disk." |
 | DET-003 | Info | A socket listens on all interfaces (`0.0.0.0` or `::`), making it reachable from other machines on the network (subject to firewall rules). | "Process `x` listens on port 8080 on all network interfaces." |

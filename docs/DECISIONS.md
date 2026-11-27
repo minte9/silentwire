@@ -52,3 +52,4 @@ Decisions taken by the Product Owner. Architectural decisions are elaborated in
 | D45 | 2026-11-27 | M4 plan approved with decision A1: search field supports typing only, no system clipboard (keeps D36 bans). M4 started on `m4-filtering`. | `docs/plans/M4-filtering.md` |
 | D46 | 2026-11-27 | M4 NFR re-measurement stopped and skipped at the Product Owner's request; M3 measurements remain the latest complete results. | `docs/plans/M4-filtering.md` |
 | D47 | 2026-11-27 | M4 accepted without NFR re-measurement and merged into `master` locally; no push. | ROADMAP.md |
+| D48 | 2026-11-27 | FR-003 approved: collect the executable path of observable processes (extends D28) for DET-001/DET-002; DET-003 TCP listeners only, Info, no exceptions; DET-004 public remote addresses only, port list as proposed; DET-005 threshold 50; "flagged only" filter included; text indicator instead of symbols; process-based rules use observable processes only. | FR-003 |
