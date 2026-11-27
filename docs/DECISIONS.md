@@ -31,3 +31,5 @@ Decisions taken by the Product Owner. Architectural decisions are elaborated in
 | D24 | 2026-11-27 | FR-001 known limitations extended (non-atomic reads, bound device, x86_64 byte order). | FR-001 |
 | D25 | 2026-11-27 | egui compatibility spike started (isolated); M2 planning started. | ADR-0003, ROADMAP.md |
 | D26 | 2026-11-27 | ADR-0003 fully accepted after the egui spike; input and rendering confirmed by the Product Owner. | ADR-0003 |
+| D27 | 2026-11-27 | `spike/egui-compat` merged into `master` locally; no push. | ADR-0003 |
+| D28 | 2026-11-27 | M2 plan approved (PID and `comm` only); optional `sudo ss` comparison skipped. | `docs/plans/M2-process-attribution.md` |

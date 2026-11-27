@@ -1,6 +1,6 @@
 # M2 — Process Attribution: Implementation Plan
 
-**Status:** Proposed — awaiting Product Owner approval
+**Status:** Approved (2026-11-27)
 **Requirements:** FR-001 (process name and PID; zero, one or multiple processes per
 socket; missing information explicitly unknown), NFR-001, NFR-002 (now including
 process attribution), NFR-006
@@ -209,8 +209,8 @@ observe without privileges (informational only; never a pass criterion).
 - Process names are the 15-byte kernel `comm`, which may be truncated or chosen by the
   process to look like another program.
 
-## 12. Decisions Requiring Approval
+## 12. Decisions
 
-1. Approve this plan and the start of M2 implementation.
-2. Process fields limited to PID and `comm` name (FR-001), as proposed.
-3. Optional one-time `sudo ss -tunap` comparison (informational): approve or skip.
+Plan approved on 2026-11-27 (`docs/DECISIONS.md` D28): process fields are PID and
+`comm` name only. The optional `sudo ss -tunap` comparison was not approved and is
+skipped; no privileged command is run.
