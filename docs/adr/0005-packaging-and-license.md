@@ -19,4 +19,4 @@
 
 - The package must not run privileged maintainer scripts beyond standard file
   installation.
-- All third-party dependencies must have MIT-compatible licenses (checked in CI).
+- All third-party dependencies must have MIT-compatible licenses (checked by `cargo deny`).

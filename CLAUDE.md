@@ -7,7 +7,7 @@ SilentWire is a local-first Ubuntu desktop network security monitoring applicati
 ## Technology Stack
 
 - Rust (all components)
-- Native Rust GUI: egui/eframe (pending approval, see `docs/adr/0003-ui-toolkit-egui.md`)
+- Native Rust GUI: egui/eframe (accepted, conditional on Ubuntu 20.04 compatibility validation; see `docs/adr/0003-ui-toolkit-egui.md`)
 - Target platform: Ubuntu 20.04 LTS and later, amd64
 - SQLite: deferred until a requirement needs persistence
 
@@ -22,6 +22,9 @@ Read the relevant project documentation before starting a task:
 - `docs/REQUIREMENTS.md` — Functional requirements and acceptance criteria
 - `docs/ARCHITECTURE.md` — Technical architecture
 - `docs/ROADMAP.md` — Development priorities
+- `docs/DEVELOPMENT.md` — Definition of Done, mandatory checks, review severity, performance validation
+- `docs/DECISIONS.md` — Product Owner decision log
+- `docs/plans/` — Milestone implementation plans
 - `docs/adr/` — Approved architectural decisions
 
 ## Roles
@@ -29,6 +32,30 @@ Read the relevant project documentation before starting a task:
 The human is the Product Owner and Architect.
 
 Claude Code is responsible for implementation, testing, debugging, and technical recommendations.
+
+## Delegation and Approval Policy
+
+Within an explicitly approved milestone, Claude Code may, without further approval:
+
+- Modify files in the repository.
+- Implement the features in the approved scope.
+- Execute builds, tests, checks and the milestone's validation commands.
+- Fix bugs.
+- Create local commits on the milestone branch.
+
+Explicit approval from the Product Owner is required before:
+
+- Starting a new milestone.
+- Changing approved product requirements.
+- Changing approved architectural decisions.
+- Installing dependencies (Rust crates, toolchains, Cargo tools, system packages).
+- Performing privileged operations (`sudo`, capabilities, root).
+- Modifying operating system configuration.
+- Merging into the default branch (`master`).
+- Pushing to a remote repository.
+
+Reversibility is not a substitute for approval: an action that is easy to undo still
+requires approval if it falls into one of the categories above.
 
 ## Development Rules
 
@@ -57,11 +84,15 @@ Claude Code is responsible for implementation, testing, debugging, and technical
 After implementing a significant feature:
 
 1. Run automated tests.
-2. Run compiler and lint checks.
-3. Request an independent code review.
-4. Request an independent security review.
-5. Address confirmed critical and high-severity findings.
-6. Report remaining risks.
+2. Run compiler and lint checks (`scripts/check.sh`, see `docs/DEVELOPMENT.md` §2).
+3. Request an independent architecture review (`architecture-reviewer` agent).
+4. Request an independent code review (`code-reviewer` agent).
+5. Request an independent security review (`security-reviewer` agent).
+6. Address confirmed critical and high-severity findings.
+7. Report remaining risks.
+
+Reviewer agents are defined in `.claude/agents/` and are read-only.
+A milestone is complete only when the Definition of Done in `docs/DEVELOPMENT.md` §1 is met.
 
 ## Task Completion Report
 

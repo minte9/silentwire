@@ -1,0 +1,51 @@
+# ADR-0006 — Username Resolution for Socket Owners
+
+**Status:** Proposed — awaiting approval
+**Date:** 2026-11-27
+**Requirement:** FR-001 (owning UID and username)
+
+## Context
+
+The kernel reports the owning UID of every socket in `/proc/net/*` without privileges.
+FR-001 requires the username when it can be resolved, compared against
+`getent passwd <uid>`.
+
+On the reference machine `/etc/nsswitch.conf` contains `passwd: compat systemd`, so
+some accounts (for example systemd `DynamicUser=` service accounts) are resolvable
+through NSS but are not listed in `/etc/passwd`. On managed machines NSS may also
+include directory services (LDAP, SSSD).
+
+Options:
+
+| | A. Parse `/etc/passwd` | B. NSS lookup via `getpwuid_r` (crate `nix`, feature `user`) |
+|---|---|---|
+| Matches `getent passwd` | Only for local accounts | Yes |
+| New dependency | None | `nix` (+ `libc`, `bitflags`, `cfg-if`) |
+| `unsafe` in SilentWire code | No | No (encapsulated in `nix`) |
+| Side effects | Reads one file | Loads the system's NSS modules into the process; on machines configured with LDAP/SSSD, a lookup may contact the directory service |
+
+## Decision (proposed)
+
+Option **A**: parse `/etc/passwd` directly.
+
+Option B was initially proposed but conflicts with NFR-006 and the "no network access"
+principle: NSS modules run inside the calling process, and some (for example
+`libnss-ldap`) open network connections themselves. SilentWire could then open network
+sockets on managed machines.
+
+- `/etc/passwd` is re-read only when its modification time changes; results, including
+  failed lookups, are cached for the life of the process.
+- A UID not found in `/etc/passwd` produces an explicit unknown username; the UID is
+  always shown.
+- Parsing is a pure function and is tested with fixtures; malformed lines are skipped.
+- Lookups happen on the collector thread, never on the UI thread.
+
+## Consequences
+
+- No dependency, no `unsafe`, no NSS modules loaded, no network traffic.
+- Accounts provided only through NSS (systemd `DynamicUser=` services, LDAP/SSSD
+  users) show their UID with an unknown username. Validation against
+  `getent passwd` must account for this.
+- If complete NSS resolution is later preferred, option B can replace A without changing
+  the data model, provided NFR-006 is narrowed to exclude administrator-configured NSS
+  modules.

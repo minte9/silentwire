@@ -5,7 +5,8 @@ Status: MVP architecture. Decisions are recorded in `docs/adr/`.
 ## 1. Overview
 
 SilentWire is a single desktop process running as the logged-in user (ADR-0001).
-It is written entirely in Rust (ADR-0002) with a native egui UI (ADR-0003, proposed).
+It is written entirely in Rust (ADR-0002) with a native egui UI (ADR-0003, accepted
+subject to Ubuntu 20.04 compatibility validation).
 
 ```
 ┌──────────────────────── silentwire (runs as the user) ────────────────────────┐
@@ -14,7 +15,7 @@ It is written entirely in Rust (ADR-0002) with a native egui UI (ADR-0003, propo
 │   ┌───────────────────────┐   snapshot    ┌─────────────────────────────┐     │
 │   │ table, filters,       │ ◀──channel─── │ every 2 s:                  │     │
 │   │ explanation panel     │               │  1. read socket tables      │     │
-│   └───────────────────────┘               │  2. resolve processes       │     │
+│   └───────────────────────┘               │  2. resolve owners/processes│     │
 │                                           │  3. run detection rules     │     │
 │                                           └─────────────────────────────┘     │
 │                       both use: silentwire-core (library, no GUI)             │
@@ -27,9 +28,12 @@ The repository will be a Cargo workspace:
 
 | Crate | Type | Responsibility |
 |---|---|---|
-| `silentwire-core` | library | Domain model, socket collection, process resolution, filtering, detection rules. No GUI dependency. Holds most logic and tests. |
+| `silentwire-core` | library | Domain model, socket collection, owner and process resolution, filtering, detection rules. No GUI dependency. Holds most logic and tests. |
 | `silentwire` | binary | egui desktop application: collector thread, UI state, rendering. |
-| `silentwire-probe` | binary (development tool) | Prints the collected snapshot as text, for validating FR-001 against `ss`. Not packaged. |
+| `silentwire-probe` | binary (development tool) | Prints the collected snapshot as text for validating FR-001 against `ss`, and measures snapshot duration (`--bench`). Not packaged. |
+
+Development scripts live in `scripts/` (`check.sh`, `compare-ss.sh`, `socket-load.py`,
+`measure-process.sh`); see `docs/DEVELOPMENT.md`.
 
 ### 2.1 Collector (`silentwire-core::collect`)
 
@@ -39,7 +43,16 @@ The repository will be a Cargo workspace:
 - Parsing is a pure function over file contents and is unit-tested with fixtures.
 - Does not execute external commands.
 
-### 2.2 Process resolver (`silentwire-core::process`)
+### 2.2 Owner resolver (`silentwire-core::owner`)
+
+- The socket owner UID comes directly from `/proc/net/*`. TIME_WAIT sockets have no
+  owner (the kernel reports UID 0) and are marked unknown.
+- Usernames are resolved from `/etc/passwd` (ADR-0006, proposed). Failure yields an
+  explicit unknown username.
+- A socket inode of 0 means the socket cannot be attributed to a process; it is never
+  used as a lookup key (M2).
+
+### 2.3 Process resolver (`silentwire-core::process`)
 
 - Scans `/proc/<pid>/fd/` for `socket:[<inode>]` links to map inodes to PIDs.
 - Reads `/proc/<pid>/comm` for the process name.
@@ -47,13 +60,13 @@ The repository will be a Cargo workspace:
 - Guards against PID reuse by checking the process start time (`/proc/<pid>/stat`)
   before and after reading.
 
-### 2.3 Detection (`silentwire-core::detect`)
+### 2.4 Detection (`silentwire-core::detect`)
 
 - Pure rules over a snapshot; each finding carries a rule ID, severity and a
   human-readable explanation. Rules are defined in FR-003 (pending approval).
 - Detection never blocks or modifies traffic.
 
-### 2.4 UI (`silentwire` binary)
+### 2.5 UI (`silentwire` binary)
 
 - Holds the latest snapshot and filter state.
 - Renders a virtualised table so cost scales with visible rows.
@@ -62,7 +75,7 @@ The repository will be a Cargo workspace:
 ## 3. Data Flow
 
 1. The collector thread wakes every 2 seconds (ADR-0004).
-2. It builds a complete snapshot (sockets + process info + findings).
+2. It builds a complete snapshot (sockets + owners + process info + findings).
 3. It sends the snapshot to the UI thread and requests a repaint.
 4. The UI replaces its snapshot and re-applies the active filters.
 
@@ -71,6 +84,7 @@ The repository will be a Cargo workspace:
 | Data | Available unprivileged |
 |---|---|
 | All sockets in the current network namespace, with owner UID | Yes |
+| Owner username (`/etc/passwd`) | Yes |
 | PID / process name for the user's own processes | Yes |
 | PID / process name for other users' and system processes | No → shown as unknown |
 | Sockets in other network namespaces (e.g. containers) | No → not shown |
@@ -79,20 +93,18 @@ The repository will be a Cargo workspace:
 
 - No elevated privileges, no `setcap`, no root (ADR-0001).
 - No network access of any kind: no telemetry, updates, DNS lookups or external data
-  (PRODUCT.md, D8).
+  (PRODUCT.md §7, `docs/DECISIONS.md` D8).
 - No web view, so no HTML/JavaScript injection surface. Process names and other
   strings from `/proc` are treated as untrusted and displayed as plain text only.
 - No persistence in the MVP; nothing is written to disk except UI preferences if a
   future requirement adds them.
-- Dependencies are minimised and checked with `cargo audit` and `cargo deny`
-  (vulnerabilities and licenses).
+- Dependencies are minimised and checked with `cargo deny` (vulnerabilities, licenses,
+  sources).
 
 ## 6. Build and Quality Gates
 
-- `cargo fmt --check`
-- `cargo clippy --all-targets -- -D warnings`
-- `cargo test --workspace`
-- `cargo audit`, `cargo deny check`
+Defined in `docs/DEVELOPMENT.md` §2 and run by `scripts/check.sh`. All SilentWire
+crates use `#![forbid(unsafe_code)]`.
 
 ## 7. Not Yet Decided
 

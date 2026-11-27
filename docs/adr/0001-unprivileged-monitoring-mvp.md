@@ -20,6 +20,9 @@ application as root.
   capabilities (`setcap`) on any binary.
 - Process information is shown when the OS permits access; otherwise it is explicitly
   marked as unknown (FR-001).
+- The owning UID of every socket, which the kernel reports without privileges, is
+  always shown so the user can identify system and other-user sockets even when
+  the process is unknown (FR-001).
 - A separate, minimal, read-only privileged helper may be considered **after** basic
   monitoring works. It requires a new ADR and approval before implementation.
 

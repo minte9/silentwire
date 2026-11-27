@@ -14,6 +14,8 @@ SilentWire runs as a normal user, sends no data anywhere, and never blocks traff
 - [Requirements](docs/REQUIREMENTS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Roadmap](docs/ROADMAP.md)
+- [Development standards](docs/DEVELOPMENT.md)
+- [Decision log](docs/DECISIONS.md)
 - [Architecture decision records](docs/adr/)
 
 ## License
