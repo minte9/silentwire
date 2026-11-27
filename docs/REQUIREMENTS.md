@@ -94,7 +94,7 @@ Usernames are resolved from `/etc/passwd` only (ADR-0006). Accounts not defined 
 
 **Priority:** Must have
 
-**Status:** Draft — awaiting Product Owner approval
+**Status:** Approved (2026-11-27, with changes 1–5 of the M3 review, D44)
 
 ### User Story
 
@@ -104,10 +104,12 @@ As an Ubuntu user, I want to filter the connection list so that I can focus on t
 
 - The user can filter by protocol (TCP, UDP).
 - The user can filter by IP version (IPv4, IPv6).
-- The user can filter by connection state (e.g. ESTABLISHED, LISTEN, TIME_WAIT).
+- The user can filter by connection state (e.g. ESTAB, LISTEN, TIME-WAIT).
 - The user can hide or show loopback connections.
-- The user can enter free text that matches process name, PID, local or remote address, and port.
+- The user can enter free text that matches process name, PID, user name, UID, local or remote address, and port.
+- Free-text matching is case-insensitive and matches any part of a value (for example, `chrom` matches `chrome`).
 - Multiple filters combine with AND logic.
+- By default no connection is hidden, including loopback connections.
 - Filters remain applied across automatic refreshes.
 - The interface shows the number of displayed connections and the total number of connections.
 - Filters can be cleared with a single action.
@@ -117,10 +119,8 @@ As an Ubuntu user, I want to filter the connection list so that I can focus on t
 
 - Saving filters between application restarts.
 - Filtering by hostname or geographic location (no DNS or GeoIP in the MVP).
-
-### Open Questions
-
-- Should a filter for "flagged connections only" be included once FR-003 is approved?
+- A filter for flagged connections; it is considered together with detection (FR-003, M5).
+- Sorting by column; the table keeps its fixed order (D39).
 
 ---
 
