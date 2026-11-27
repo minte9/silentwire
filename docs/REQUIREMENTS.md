@@ -4,7 +4,7 @@
 
 **Priority:** Must have
 
-**Status:** Approved (2026-11-27, with owning UID and username clarification; scope, shared-socket and username clarifications 2026-11-27)
+**Status:** Approved (2026-11-27, with owning UID and username clarification; scope, shared-socket and username clarifications 2026-11-27; known limitations extended after M1, 2026-11-27)
 
 ### User Story
 
@@ -63,6 +63,12 @@ Snapshot-based monitoring may miss short-lived connections.
 Process identification depends on operating system permissions and available information. Without elevated privileges, processes owned by other users and system services are shown as unknown.
 
 Sockets inside other network namespaces (for example, Docker containers) are not displayed.
+
+The socket tables are not read atomically: the four tables are read one after another, and within a table a socket may rarely be skipped or reported twice while sockets are created or closed during reading.
+
+The network device a socket is bound to (shown by `ss` as `%lo`, for example) is not available from the kernel socket tables and is not displayed.
+
+Address decoding relies on the kernel's native byte order and has been tested on x86_64 only.
 
 Usernames are resolved from `/etc/passwd` only (ADR-0006). Accounts not defined there (for example systemd dynamic users or directory-service users) are shown by numeric UID.
 

@@ -27,3 +27,6 @@ Decisions taken by the Product Owner. Architectural decisions are elaborated in
 | D20 | 2026-11-27 | Early GUI spike approved as isolated; no GUI dependencies in `silentwire-core`; GUI system packages need approval. | ADR-0003 |
 | D21 | 2026-11-27 | Install rustup, stable Rust and `cargo-deny` with `--no-modify-path`; shell startup files are not modified. | `docs/plans/M1-collector.md` |
 | D22 | 2026-11-27 | NFR-001 to NFR-006 approved; M1 started on `m1-collector`. | REQUIREMENTS.md |
+| D23 | 2026-11-27 | M1 accepted and merged into `master` locally; no push. | ROADMAP.md |
+| D24 | 2026-11-27 | FR-001 known limitations extended (non-atomic reads, bound device, x86_64 byte order). | FR-001 |
+| D25 | 2026-11-27 | egui compatibility spike started (isolated); M2 planning started. | ADR-0003, ROADMAP.md |
