@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 mod collect;
+pub mod detect;
 pub mod filter;
 mod model;
 mod owner;
@@ -29,6 +30,6 @@ pub mod text;
 
 pub use collect::Collector;
 pub use model::{
-    IpFamily, Owner, Process, ProcessScan, Processes, Protocol, Snapshot, Socket, SourceFile,
-    SourceOutcome, SourceStatus, State,
+    Executable, Finding, IpFamily, Owner, Process, ProcessScan, Processes, Protocol, Rule,
+    Severity, Snapshot, Socket, SourceFile, SourceOutcome, SourceStatus, State,
 };

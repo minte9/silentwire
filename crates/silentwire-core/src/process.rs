@@ -15,7 +15,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::model::{Process, ProcessScan};
+use crate::model::{Executable, Process, ProcessScan};
 
 /// Upper bound for small `/proc` files (`stat`, `comm`).
 const MAX_SMALL_FILE_BYTES: u64 = 4096;
@@ -73,7 +73,11 @@ pub(crate) struct Attribution {
 /// What happened when reading one process.
 #[derive(Debug, PartialEq, Eq)]
 enum PidOutcome {
-    Read { inodes: Vec<u64>, name: String },
+    Read {
+        inodes: Vec<u64>,
+        name: String,
+        exe: Executable,
+    },
     Inaccessible,
     Vanished,
 }
@@ -162,12 +166,13 @@ fn scan_queue(
         let pid = *pid;
         out.scan.processes += 1;
         match scan_pid(fs, &proc_root.join(entry), wanted) {
-            PidOutcome::Read { inodes, name } => {
+            PidOutcome::Read { inodes, name, exe } => {
                 out.scan.readable += 1;
                 for inode in inodes {
                     out.by_inode.entry(inode).or_default().push(Process {
                         pid,
                         name: name.clone(),
+                        exe: exe.clone(),
                     });
                 }
             }
@@ -214,17 +219,39 @@ fn try_scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> io::Resu
             inodes.push(inode);
         }
     }
-    let name = if inodes.is_empty() {
-        String::new()
+    let (name, exe) = if inodes.is_empty() {
+        (String::new(), Executable::Unknown)
     } else {
         let comm = fs.read_small(&dir.join("comm"))?;
-        comm.strip_suffix('\n').unwrap_or(&comm).to_string()
+        // The executable link is optional information: an unreadable link (e.g. a
+        // protected process) leaves it unknown and does not affect attribution.
+        let exe = fs
+            .read_link(&dir.join("exe"))
+            .ok()
+            .and_then(|target| target.to_str().map(parse_exe_link))
+            .unwrap_or(Executable::Unknown);
+        (comm.strip_suffix('\n').unwrap_or(&comm).to_string(), exe)
     };
     // If the start time changed, the PID now belongs to a different process.
     if start_time(fs, dir)? != started {
         return Ok(PidOutcome::Vanished);
     }
-    Ok(PidOutcome::Read { inodes, name })
+    Ok(PidOutcome::Read { inodes, name, exe })
+}
+
+/// Interprets the text of `/proc/<pid>/exe`. The kernel appends ` (deleted)` when the
+/// file no longer exists (also for programs running from memory, e.g. `/memfd:x`).
+fn parse_exe_link(target: &str) -> Executable {
+    match target.strip_suffix(" (deleted)") {
+        Some(path) => Executable::Path {
+            path: path.to_string(),
+            deleted: true,
+        },
+        None => Executable::Path {
+            path: target.to_string(),
+            deleted: false,
+        },
+    }
 }
 
 /// Start time of the process; an unparseable `stat` is an error (counted as
@@ -427,6 +454,7 @@ mod tests {
         Process {
             pid,
             name: name.to_string(),
+            exe: crate::model::Executable::Unknown,
         }
     }
 
