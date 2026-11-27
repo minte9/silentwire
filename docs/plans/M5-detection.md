@@ -1,6 +1,6 @@
 # M5 — Suspicious Activity Detection: Implementation Plan
 
-**Status:** Approved (2026-11-27, decision B2: quick performance check, D49)
+**Status:** Approved (2026-11-27, decision B2: quick performance check, D49); implemented and accepted (2026-11-27, D52)
 **Requirements:** FR-003 (approved, D48), including the "flagged only" filter
 (extends FR-002); NFR-003 to NFR-006 re-verified (scope: decision B)
 **Branch:** `m5-detection` (from `master` after M4)
@@ -171,10 +171,9 @@ None.
 - DET-003 does not know firewall rules; a flagged listener may still be blocked.
 - DET-004's port list and DET-005's threshold are fixed.
 - Findings are not stored; a short-lived connection's flag disappears with it.
-- DET-004 (and DET-005) also apply to **incoming** connections: for a connection to a
-  local server, the remote port is the client's temporary port, so e.g. an SSH or xrdp
-  session from a public address is flagged Info. FR-003 says "established connection";
-  a clarification is requested from the Product Owner.
+- DET-004 was limited to outgoing connections after review (D50): a TCP connection to
+  a local listening port is incoming and not checked. DET-005 still counts incoming
+  connections.
 - DET-002 cannot tell a deleted file from an existing file whose name literally ends in
   " (deleted)", and it also fires for long-running programs whose file was replaced by
   a package upgrade (a frequent, legitimate case).

@@ -9,7 +9,7 @@
 //! its quotation, and paths are shortened to [`MAX_PATH_IN_EXPLANATION`] characters.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crate::model::{
     Executable, Finding, Process, Processes, Protocol, Rule, Severity, Snapshot, Socket, State,
@@ -35,6 +35,7 @@ const MAX_PROCESSES_NAMED: usize = 3;
 /// Runs every rule and stores the findings in each socket (most severe first).
 pub fn detect(snapshot: &mut Snapshot) {
     let remotes = distinct_remotes_per_process(&snapshot.sockets);
+    let listeners = tcp_listeners(&snapshot.sockets);
     for socket in &mut snapshot.sockets {
         let mut findings = Vec::new();
         if let Processes::Observed(list) = &socket.processes {
@@ -49,7 +50,10 @@ pub fn detect(snapshot: &mut Snapshot) {
             }
         }
         findings.extend(det003_listens_everywhere(socket));
-        findings.extend(det004_uncommon_public_port(socket));
+        // DET-004 covers outgoing connections only (D50).
+        if !is_incoming(socket, &listeners) {
+            findings.extend(det004_uncommon_public_port(socket));
+        }
         sort_most_severe_first(&mut findings);
         socket.findings = findings;
     }
@@ -188,7 +192,29 @@ pub fn det003_listens_everywhere(socket: &Socket) -> Option<Finding> {
     })
 }
 
+/// Local addresses of TCP listening sockets.
+fn tcp_listeners(sockets: &[Socket]) -> Vec<SocketAddr> {
+    sockets
+        .iter()
+        .filter(|s| s.protocol == Protocol::Tcp && s.state == State::Listen)
+        .map(|s| s.local)
+        .collect()
+}
+
+/// `true` for a TCP connection accepted by one of this machine's listening sockets:
+/// a listener uses the same local port, on the same address or on all interfaces.
+/// For such a connection the remote port is the client's temporary port.
+pub fn is_incoming(socket: &Socket, listeners: &[SocketAddr]) -> bool {
+    socket.protocol == Protocol::Tcp
+        && listeners.iter().any(|listener| {
+            let listener_ip = listener.ip().to_canonical();
+            listener.port() == socket.local.port()
+                && (listener_ip.is_unspecified() || listener_ip == socket.local.ip().to_canonical())
+        })
+}
+
 /// DET-004 (Info): established connection to a public address on an uncommon port.
+/// [`detect`] applies it to outgoing connections only (see [`is_incoming`]).
 pub fn det004_uncommon_public_port(socket: &Socket) -> Option<Finding> {
     let remote = socket.remote?;
     if socket.state != State::Established
@@ -727,5 +753,78 @@ mod tests {
             "{}",
             f.explanation
         );
+    }
+
+    #[test]
+    fn incoming_connections_are_recognised_by_local_listening_port() {
+        let any_v4: SocketAddr = "0.0.0.0:22".parse().unwrap();
+        let any_v6: SocketAddr = "[::]:3389".parse().unwrap();
+        let specific: SocketAddr = "192.0.2.10:8443".parse().unwrap();
+        let listeners = [any_v4, any_v6, specific];
+        let est = |local: &str| {
+            sock(
+                Protocol::Tcp,
+                State::Established,
+                local,
+                Some("203.0.113.5:51234"),
+                Processes::Unobserved,
+            )
+        };
+        assert!(
+            is_incoming(&est("192.0.2.10:22"), &listeners),
+            "SSH session"
+        );
+        assert!(
+            is_incoming(&est("[::ffff:192.0.2.10]:3389"), &listeners),
+            "xrdp via dual stack"
+        );
+        assert!(
+            is_incoming(&est("192.0.2.10:8443"), &listeners),
+            "specific address"
+        );
+        assert!(
+            !is_incoming(&est("192.0.2.11:8443"), &listeners),
+            "other address"
+        );
+        assert!(
+            !is_incoming(&est("192.0.2.10:40000"), &listeners),
+            "outgoing"
+        );
+        let mut udp = est("192.0.2.10:22");
+        udp.protocol = Protocol::Udp;
+        assert!(!is_incoming(&udp, &listeners), "UDP has no listeners");
+    }
+
+    #[test]
+    fn det004_skips_incoming_connections_in_detect() {
+        let listener = sock(
+            Protocol::Tcp,
+            State::Listen,
+            "0.0.0.0:22",
+            None,
+            Processes::Unobserved,
+        );
+        let incoming = sock(
+            Protocol::Tcp,
+            State::Established,
+            "192.0.2.10:22",
+            Some("203.0.113.5:51234"),
+            Processes::Unobserved,
+        );
+        let outgoing = sock(
+            Protocol::Tcp,
+            State::Established,
+            "192.0.2.10:40000",
+            Some("203.0.113.5:4444"),
+            Processes::Unobserved,
+        );
+        let mut snap = snapshot(vec![listener, incoming, outgoing]);
+        detect(&mut snap);
+        assert!(
+            snap.sockets[1].findings.is_empty(),
+            "incoming SSH session not flagged"
+        );
+        assert_eq!(snap.sockets[2].findings.len(), 1);
+        assert_eq!(snap.sockets[2].findings[0].rule, Rule::Det004);
     }
 }
