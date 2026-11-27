@@ -1,6 +1,6 @@
 # M4 — Connection Filtering: Implementation Plan
 
-**Status:** Approved (2026-11-27, decision A1: typing-only search, D45)
+**Status:** Approved (2026-11-27, decision A1: typing-only search, D45); implemented and accepted (2026-11-27, D47)
 **Requirements:** FR-002 (approved, D44); NFR-003, NFR-004, NFR-005, NFR-006 re-verified
 **Branch:** `m4-filtering` (from `master` after M3)
 

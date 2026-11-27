@@ -51,3 +51,4 @@ Decisions taken by the Product Owner. Architectural decisions are elaborated in
 | D44 | 2026-11-27 | FR-002 approved with changes: free text also matches user name and UID; case-insensitive substring matching; nothing hidden by default; "flagged only" filter postponed to M5; no column sorting in the MVP. | FR-002 |
 | D45 | 2026-11-27 | M4 plan approved with decision A1: search field supports typing only, no system clipboard (keeps D36 bans). M4 started on `m4-filtering`. | `docs/plans/M4-filtering.md` |
 | D46 | 2026-11-27 | M4 NFR re-measurement stopped and skipped at the Product Owner's request; M3 measurements remain the latest complete results. | `docs/plans/M4-filtering.md` |
+| D47 | 2026-11-27 | M4 accepted without NFR re-measurement and merged into `master` locally; no push. | ROADMAP.md |
