@@ -6,7 +6,20 @@ activity with a plain-language explanation.
 
 SilentWire runs as a normal user, sends no data anywhere, and never blocks traffic.
 
-**Status:** early development — no usable release yet.
+**Status:** early development. The desktop window shows live connections with their
+users and processes; filtering, suspicious-activity detection and the installable
+package are not done yet.
+
+## Running the Desktop Application (development)
+
+```bash
+. "$HOME/.cargo/env"                       # if cargo is not on PATH
+cargo run --release -p silentwire          # opens the SilentWire window
+```
+
+It runs as your normal user and refreshes every 2 seconds. Connections of other users'
+and protected processes show the process as "unknown" (hover for an explanation).
+Tested in GNOME on X11 (Ubuntu 20.04).
 
 ## Building and Checking (development)
 
@@ -19,6 +32,9 @@ scripts/check.sh                           # all mandatory checks
 cargo run --release -p silentwire-probe    # print a socket snapshot
 scripts/compare-ss.sh                      # validate the snapshot against `ss`
 ```
+
+Performance measurement tools (`socket-load.py`, `measure-process.sh`,
+`SILENTWIRE_FRAME_STATS=1`) are described in `docs/DEVELOPMENT.md` §4.
 
 ## Documentation
 

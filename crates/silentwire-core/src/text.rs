@@ -43,27 +43,41 @@ fn escape(text: &str, escape_whitespace: bool) -> String {
 }
 
 /// Characters that are invisible, reorder text or break lines, and could make a name
-/// look like a different one: soft hyphen, combining grapheme joiner, Arabic letter
-/// mark, Hangul fillers, Mongolian vowel separator, zero-width characters, directional
-/// marks, line and paragraph separators, embeddings, overrides and isolates, word
-/// joiner and invisible operators, byte order mark, interlinear annotations and tags.
+/// look like a different one. Covers Unicode's `Default_Ignorable_Code_Point` set
+/// (soft hyphen, zero-width and joiner characters, variation selectors, Hangul fillers,
+/// Khmer and Mongolian invisible marks, musical formatting, tags), all remaining format
+/// characters (`Cf`: directional marks and overrides, prepended concatenation marks,
+/// interlinear annotations, Egyptian hieroglyph format controls) and the line and
+/// paragraph separators. Confusable visible letters (e.g. Cyrillic "о") are not
+/// addressed; the displayed PID remains the reliable identifier.
 fn is_invisible_format(c: char) -> bool {
     matches!(
         c,
         '\u{AD}'
             | '\u{34F}'
+            | '\u{600}'..='\u{605}'
             | '\u{61C}'
-            | '\u{115F}'
-            | '\u{1160}'
-            | '\u{180E}'
+            | '\u{6DD}'
+            | '\u{70F}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8E2}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
+            | '\u{2060}'..='\u{206F}'
             | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
             | '\u{FFA0}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{E0000}'..='\u{E007F}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
     )
 }
 
@@ -97,5 +111,23 @@ mod tests {
     #[test]
     fn escape_text_keeps_spaces_but_escapes_controls() {
         assert_eq!(escape_text("read failed: x\ny"), "read failed: x\\u{a}y");
+    }
+
+    #[test]
+    fn variation_selectors_and_other_ignorables_are_escaped() {
+        for (input, expected) in [
+            ("sshd\u{FE0F}", "sshd\\u{fe0f}"),
+            ("a\u{E0101}", "a\\u{e0101}"),
+            ("a\u{180B}", "a\\u{180b}"),
+            ("a\u{17B4}", "a\\u{17b4}"),
+            ("a\u{1D173}", "a\\u{1d173}"),
+            ("a\u{600}", "a\\u{600}"),
+            ("a\u{13430}", "a\\u{13430}"),
+            ("a\u{1BCA0}", "a\\u{1bca0}"),
+        ] {
+            assert_eq!(escape_text(input), expected, "{input:?}");
+        }
+        // Ordinary non-ASCII text stays readable.
+        assert_eq!(escape_text("Ελληνικά Кириллица"), "Ελληνικά Кириллица");
     }
 }

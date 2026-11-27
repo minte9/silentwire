@@ -17,18 +17,21 @@ pid=$1
 seconds=$2
 hz=$(getconf CLK_TCK)
 
-cpu_ticks() {
-    # Fields 14 and 15 (utime, stime), counted after the last ')' of the name.
-    sed 's/.*) //' "/proc/$pid/stat" | awk '{ print $12 + $13 }'
-}
+# Fields after the last ')' of the process name; the file is read as one line so a
+# name containing a newline cannot split it.
+stat_fields() { tr '\n' ' ' < "/proc/$pid/stat" | sed 's/.*) //'; }
+cpu_ticks() { stat_fields | awk '{ print $12 + $13 }'; }    # utime + stime
+start_time() { stat_fields | awk '{ print $20 }'; }          # field 22
 uptime_s() { awk '{ print $1 }' /proc/uptime; }
 
 [ -r "/proc/$pid/stat" ] || { echo "no such process: $pid" >&2; exit 1; }
-t0=$(uptime_s); c0=$(cpu_ticks)
+s0=$(start_time); t0=$(uptime_s); c0=$(cpu_ticks)
 sleep "$seconds"
 [ -r "/proc/$pid/stat" ] || { echo "process $pid exited during measurement" >&2; exit 1; }
+[ "$(start_time)" = "$s0" ] || { echo "process $pid was replaced during measurement" >&2; exit 1; }
 t1=$(uptime_s); c1=$(cpu_ticks)
 hwm=$(awk '/^VmHWM:/ { print $2 }' "/proc/$pid/status")
+[ -n "$hwm" ] || { echo "no VmHWM for process $pid (kernel thread?)" >&2; exit 1; }
 
 awk -v c0="$c0" -v c1="$c1" -v t0="$t0" -v t1="$t1" -v hz="$hz" -v hwm="$hwm" -v pid="$pid" 'BEGIN {
     elapsed = t1 - t0

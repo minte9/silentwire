@@ -44,7 +44,14 @@ sockets on managed machines.
 
 ## Consequences
 
-- No dependency, no `unsafe`, no NSS modules loaded, no network traffic.
+- No dependency, no `unsafe`, no NSS modules loaded by SilentWire's own name
+  resolution, no network traffic from it.
+- Note (2026-11-27, M3, D40): in the desktop application, the system's Mesa OpenGL
+  driver itself calls `getpwuid_r` (NSS) to locate its shader cache when
+  `XDG_CACHE_HOME` is unset. This loads the configured NSS modules into the process;
+  on machines with in-process network NSS modules (e.g. `libnss-ldap`) this could
+  cause directory traffic. Documented as a known limitation, to be reconsidered in M6
+  (launcher). The probe and the core library are not affected.
 - Accounts provided only through NSS (systemd `DynamicUser=` services, LDAP/SSSD
   users) are displayed by numeric UID. Validation against
   `getent passwd` must account for this.

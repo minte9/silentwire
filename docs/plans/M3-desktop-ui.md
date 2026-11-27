@@ -220,7 +220,27 @@ cargo run --release -p silentwire                    # start the application
 - Without accessibility support if decision A1 is chosen.
 - Mesa's NSS lookup (§5.2).
 
-## 12. Decisions Requiring Approval
+## 12. Implementation Notes and Deviations (after review)
+
+- **Status line:** shows "updated N s ago" instead of a clock time. Local clock time
+  would need time-zone handling (a new dependency or `unsafe`); the relative age gives
+  the same information. The UI repaints at least once per second for it, which also
+  makes a stalled collector visible within about a second (instead of up to 10 s).
+- **Row conversion on the collector thread:** the worker publishes display-ready rows
+  instead of raw snapshots, so the UI thread never converts thousands of rows.
+- **Process names in the GUI** keep spaces (e.g. "Isolated Web Co") but escape
+  control, invisible and direction-changing characters and commas. At most 3
+  processes are shown per cell ("and N more"); the hover lists up to 20 as
+  "PID n: name" so the PID is unambiguous.
+- **NFR-005 frame time** is eframe's per-frame CPU time (UI and rendering, reported
+  one frame late), per the NFR-005 method; statistics are reported and reset per block
+  of 60 refreshes, the first refresh is excluded as warm-up.
+- **Closing the window** waits for a snapshot already in progress (normally tens of
+  milliseconds) before exiting.
+- **`deny.toml`** additionally bans GUI crates excluded by D36/D37/D18 (URL opening,
+  clipboard, D-Bus, Wayland, persistence), so a feature change cannot pull them in.
+
+## 13. Decisions Requiring Approval
 
 1. Approve this plan and the start of M3.
 2. Add `eframe` and `egui_extras` 0.37 (§4).

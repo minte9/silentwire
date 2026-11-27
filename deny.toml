@@ -50,6 +50,16 @@ deny = [
     { crate = "curl", reason = "NFR-006: SilentWire makes no network connections" },
     { crate = "openssl-sys", reason = "NFR-006: SilentWire makes no network connections" },
     { crate = "rustls", reason = "NFR-006: SilentWire makes no network connections" },
+    # GUI features excluded on purpose (D36/D37): an accidental feature change must fail.
+    { crate = "webbrowser", reason = "D36: opening URLs would start external programs" },
+    { crate = "arboard", reason = "D36: no clipboard access" },
+    { crate = "smithay-clipboard", reason = "D36: no clipboard access" },
+    { crate = "accesskit_unix", reason = "D37: no accessibility/D-Bus in the MVP" },
+    { crate = "zbus", reason = "D37: no D-Bus; unmaintained dependencies (RUSTSEC-2026-0370)" },
+    { crate = "zvariant", reason = "D37: unmaintained (RUSTSEC-2026-0370)" },
+    { crate = "wayland-client", reason = "D18: X11 only for the MVP" },
+    { crate = "ron", reason = "D36: no eframe persistence (no state written to disk)" },
+    { crate = "directories", reason = "D36: no eframe persistence (no state written to disk)" },
 ]
 skip = []
 skip-tree = []
