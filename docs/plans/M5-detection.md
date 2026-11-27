@@ -211,6 +211,20 @@ None.
 - The leftover of the old FR-003 draft in `REQUIREMENTS.md` (an editing error during
   the FR-003 update) was removed; no requirement content changed.
 
+### Quick performance check (decision B2, one run each)
+
+Commit `00df3d1`, reference machine, governor `powersave`, mains power, load 1.0–1.2,
+open descriptors 4,900–5,400.
+
+| NFR | MVP target (D41) | Result | |
+|---|---|---|---|
+| NFR-003 CPU, window visible, 500 added sockets | ≤ 10% (goal ≤ 5%) | 3.03% | Pass (goal met) |
+| NFR-004 peak memory, 1,000 added sockets | ≤ 150 MB (goal ≤ 100 MB) | 70.3 MB | Pass (goal met) |
+| NFR-005 longest frame, 5,000 added sockets, 60 refreshes | ≤ 100 ms (goal ≤ 50 ms) | 19.0 ms (p95 16.8 ms, window 1296×704) | Pass (goal met) |
+| NFR-006 network sockets, 300 s | 0 `AF_INET`/`AF_INET6` | 0 (3 `AF_UNIX`) | Pass |
+
+Deviation (D49): one run per NFR instead of the worst of three.
+
 ## 11. Decisions Requiring Approval
 
 1. Approve this plan and the start of M5.
