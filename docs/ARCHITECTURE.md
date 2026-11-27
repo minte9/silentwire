@@ -13,18 +13,17 @@ after the Ubuntu 20.04 compatibility spike).
 │                                                                               │
 │   UI thread (eframe/egui)                 Collector thread                    │
 │   ┌───────────────────────┐   latest      ┌─────────────────────────────┐     │
-│   │ draws table and       │◀─ prepared ───│ every 2 s (start to start): │     │
-│   │ status line only;     │   rows slot   │  1. read socket tables      │     │
-│   │ repaints on new data, │               │  2. resolve owners/processes│     │
-│   │ input, or every 1 s   │── stop ──────▶│  3. convert to display rows │     │
+│   │ filter bar, table and │◀─ prepared ───│ every 2 s (start to start): │     │
+│   │ status line; filters  │   rows slot   │  1. read socket tables      │     │
+│   │ prepared keys; repaints│              │  2. resolve owners/processes│     │
+│   │ on data/input or 1 s  │── stop ──────▶│  3. rows and filter keys    │     │
 │   └───────────────────────┘               │  4. publish, wake the UI    │     │
 │                                           └─────────────────────────────┘     │
 │                       both use: silentwire-core (library, no GUI)             │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Filtering (FR-002, M4) and detection (FR-003, M5) are planned and not yet part of
-this design.
+Filtering (FR-002) is implemented since M4; detection (FR-003, M5) is planned.
 
 ## 2. Components
 
@@ -32,7 +31,7 @@ The repository is a Cargo workspace:
 
 | Crate | Type | Responsibility |
 |---|---|---|
-| `silentwire-core` | library | Domain model, socket collection, owner and process resolution, escaping of untrusted text (`text`); later filtering and detection. No GUI dependency. Holds most logic and tests. |
+| `silentwire-core` | library | Domain model, socket collection, owner and process resolution, escaping of untrusted text (`text`), filtering (`filter`); later detection. No GUI dependency. Holds most logic and tests. |
 | `silentwire` | binary | egui desktop application: collector thread, display conversion, rendering. The only crate with GUI dependencies. |
 | `silentwire-probe` | binary (development tool) | Prints the collected snapshot as text for validating FR-001 against `ss`, and measures snapshot duration (`--bench`). Not packaged. |
 
@@ -86,7 +85,20 @@ reused across snapshots so the username cache persists.
 - Socket tables are read from `<proc_root>/net`; `Collector::with_paths` takes the
   `/proc` root so the whole pipeline can be tested against a fixture tree.
 
-### 2.4 Detection (`silentwire-core::detect`, planned for M5)
+### 2.4 Filtering (`silentwire-core::filter`, FR-002)
+
+- `FilterKey::from_socket` builds, once per snapshot on the collector thread, the
+  values a filter looks at: protocol, IP version (socket family), state category,
+  loopback flag (including IPv4-mapped loopback) and one lower-cased search text with
+  process names and PIDs, user name and UID, and both addresses with ports. Raw kernel
+  values are used, so display escaping cannot hide a match.
+- `Filter` holds the user's choices (default: nothing hidden); `Filter::matches` is a
+  pure AND of all criteria with case-insensitive substring search.
+- The desktop application keeps the visible row indices for the current snapshot and
+  filter (`view::VisibleRows`) and recomputes them only when either changes, so
+  filters take effect immediately without waiting for a refresh.
+
+### 2.4b Detection (`silentwire-core::detect`, planned for M5)
 
 - Pure rules over a snapshot; each finding carries a rule ID, severity and a
   human-readable explanation. Rules are defined in FR-003 (draft).

@@ -7,7 +7,7 @@ activity with a plain-language explanation.
 SilentWire runs as a normal user, sends no data anywhere, and never blocks traffic.
 
 **Status:** early development. The desktop window shows live connections with their
-users and processes; filtering, suspicious-activity detection and the installable
+users and processes, with filtering; suspicious-activity detection and the installable
 package are not done yet.
 
 ## Running the Desktop Application (development)
@@ -17,7 +17,9 @@ package are not done yet.
 cargo run --release -p silentwire          # opens the SilentWire window
 ```
 
-It runs as your normal user and refreshes every 2 seconds. Connections of other users'
+It runs as your normal user and refreshes every 2 seconds. The filter bar narrows the
+list by protocol, IP version, state and loopback, and the search field finds process
+names, PIDs, users, UIDs, addresses and ports. Connections of other users'
 and protected processes show the process as "unknown" (hover for an explanation).
 Tested in GNOME on X11 (Ubuntu 20.04).
 

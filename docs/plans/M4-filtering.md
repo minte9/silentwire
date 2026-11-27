@@ -165,7 +165,16 @@ cargo run --release -p silentwire
 - Filters are reset when the application restarts.
 - No regular expressions, no column sorting.
 
-## 10. Decisions Requiring Approval
+## 10. Implementation Notes
+
+- The visible-row cache is a small type in `view.rs` (`VisibleRows`), unit-tested for
+  recomputing only when the snapshot or filter changes.
+- The status summary no longer contains the connection count; the window composes
+  "N of M connections shown", the process summary and "updated N s ago".
+- "Unknown" owners and processes are not searchable words (only real values are), so
+  searching "1001" never matches a connection without an owner.
+
+## 11. Decisions Requiring Approval
 
 1. Approve this plan and the start of M4.
 2. **Decision A:** typing-only search (A1, recommended) or system clipboard (A2).
