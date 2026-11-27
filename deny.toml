@@ -26,7 +26,12 @@ allow = [
 confidence-threshold = 0.9
 # The allow list anticipates future dependencies; unused entries are not an error.
 unused-allowed-license = "allow"
-exceptions = []
+# egui's bundled fonts (D38): OFL-1.1 and Ubuntu Font Licence 1.0 for this crate only.
+# Both allow redistribution with other software; the licence texts must be shipped
+# with the package (M6).
+exceptions = [
+    { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+]
 
 [licenses.private]
 # Workspace crates are not published but are still checked against the allow list.
