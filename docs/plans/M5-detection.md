@@ -1,6 +1,6 @@
 # M5 — Suspicious Activity Detection: Implementation Plan
 
-**Status:** Proposed — awaiting Product Owner approval
+**Status:** Approved (2026-11-27, decision B2: quick performance check, D49)
 **Requirements:** FR-003 (approved, D48), including the "flagged only" filter
 (extends FR-002); NFR-003 to NFR-006 re-verified (scope: decision B)
 **Branch:** `m5-detection` (from `master` after M4)
