@@ -1,7 +1,8 @@
 //! End-to-end collection from synthetic `/proc/net` and `/etc/passwd` fixtures.
 //!
-//! Fixtures use documentation address ranges only (RFC 5737, RFC 3849) and the
-//! little-endian word encoding of x86_64.
+//! Fixtures use documentation address ranges only (RFC 5737, RFC 3849), the
+//! little-endian word encoding of x86_64, and the kernel's line layouts: 17 fields for
+//! full TCP sockets, 12 for timewait minisockets and request sockets, 13 for UDP.
 
 // Test code: panicking on unexpected state is the intended failure mode.
 #![allow(
@@ -11,9 +12,12 @@
     clippy::indexing_slicing
 )]
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 
+use common::TempDir;
 use silentwire_core::{
     Collector, IpFamily, Owner, Protocol, Socket, SourceFile, SourceOutcome, SourceStatus, State,
 };
@@ -29,12 +33,14 @@ fn known(uid: u32, name: Option<&str>) -> Owner {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+fn alice() -> Owner {
+    known(1000, Some("alice"))
+}
+
 fn sock(
     protocol: Protocol,
     family: IpFamily,
-    local: &str,
-    remote: Option<&str>,
+    endpoints: (&str, Option<&str>),
     state: State,
     owner: Owner,
     inode: Option<u64>,
@@ -42,8 +48,8 @@ fn sock(
     Socket {
         protocol,
         family,
-        local: local.parse().unwrap(),
-        remote: remote.map(|r| r.parse().unwrap()),
+        local: endpoints.0.parse().unwrap(),
+        remote: endpoints.1.map(|r| r.parse().unwrap()),
         state,
         owner,
         inode,
@@ -54,18 +60,17 @@ fn sock(
 fn collects_every_fixture_socket_with_owners() {
     use IpFamily::{V4, V6};
     use Protocol::{Tcp, Udp};
+    let remote = Some("198.51.100.7:443");
 
-    let mut collector =
-        Collector::with_paths(fixtures().join("proc_net"), fixtures().join("passwd"));
-    let snapshot = collector.snapshot();
+    let snapshot =
+        Collector::with_paths(fixtures().join("proc_net"), fixtures().join("passwd")).snapshot();
 
     let expected = vec![
         // tcp
         sock(
             Tcp,
             V4,
-            "127.0.0.1:631",
-            None,
+            ("127.0.0.1:631", None),
             State::Listen,
             known(0, Some("root")),
             Some(48505),
@@ -73,8 +78,7 @@ fn collects_every_fixture_socket_with_owners() {
         sock(
             Tcp,
             V4,
-            "127.0.0.53:53",
-            None,
+            ("127.0.0.53:53", None),
             State::Listen,
             known(101, Some("systemd-resolve")),
             Some(38471),
@@ -82,17 +86,16 @@ fn collects_every_fixture_socket_with_owners() {
         sock(
             Tcp,
             V4,
-            "192.0.2.10:44321",
-            Some("198.51.100.7:443"),
+            ("192.0.2.10:44321", remote),
             State::Established,
-            known(1000, Some("alice")),
+            alice(),
             Some(777),
         ),
+        // Timewait minisockets: no owner, no inode.
         sock(
             Tcp,
             V4,
-            "192.0.2.10:51000",
-            Some("198.51.100.7:443"),
+            ("192.0.2.10:51000", remote),
             State::TimeWait,
             Owner::Unknown,
             None,
@@ -100,18 +103,33 @@ fn collects_every_fixture_socket_with_owners() {
         sock(
             Tcp,
             V4,
-            "192.0.2.10:51001",
-            Some("198.51.100.7:443"),
+            ("192.0.2.10:51001", remote),
             State::FinWait2,
-            known(1000, Some("alice")),
+            Owner::Unknown,
+            None,
+        ),
+        // Orphaned full socket keeps its UID; request socket reports the listener's UID.
+        sock(
+            Tcp,
+            V4,
+            ("192.0.2.10:51002", remote),
+            State::FinWait1,
+            alice(),
+            None,
+        ),
+        sock(
+            Tcp,
+            V4,
+            ("192.0.2.10:8080", Some("198.51.100.7:51003")),
+            State::SynRecv,
+            alice(),
             None,
         ),
         // tcp6
         sock(
             Tcp,
             V6,
-            "[::]:22",
-            None,
+            ("[::]:22", None),
             State::Listen,
             known(0, Some("root")),
             Some(100),
@@ -119,8 +137,7 @@ fn collects_every_fixture_socket_with_owners() {
         sock(
             Tcp,
             V6,
-            "[::1]:8080",
-            None,
+            ("[::1]:8080", None),
             State::Listen,
             known(61234, None),
             Some(200),
@@ -128,64 +145,70 @@ fn collects_every_fixture_socket_with_owners() {
         sock(
             Tcp,
             V6,
-            "[::ffff:192.0.2.10]:443",
-            Some("[2001:db8::2]:44322"),
+            ("[::ffff:192.0.2.10]:443", Some("[2001:db8::2]:44322")),
             State::Established,
-            known(1000, Some("alice")),
+            alice(),
             Some(300),
         ),
         // udp
         sock(
             Udp,
             V4,
-            "0.0.0.0:5353",
-            None,
+            ("0.0.0.0:5353", None),
             State::Close,
-            known(1000, Some("alice")),
+            alice(),
             Some(400),
         ),
         sock(
             Udp,
             V4,
-            "192.0.2.10:45056",
-            Some("198.51.100.7:53"),
+            ("192.0.2.10:45056", Some("198.51.100.7:53")),
             State::Established,
-            known(1000, Some("alice")),
+            alice(),
             Some(401),
+        ),
+        // udp6
+        sock(
+            Udp,
+            V6,
+            ("[::]:5353", None),
+            State::Close,
+            alice(),
+            Some(500),
+        ),
+        sock(
+            Udp,
+            V6,
+            ("[2001:db8::1]:45057", Some("[2001:db8::2]:53")),
+            State::Established,
+            alice(),
+            Some(501),
         ),
     ];
     assert_eq!(snapshot.sockets, expected);
 
+    let read = |sockets, parse_errors| SourceOutcome::Read {
+        sockets,
+        parse_errors,
+    };
     assert_eq!(
         snapshot.sources,
         vec![
             SourceStatus {
                 file: SourceFile::Tcp,
-                outcome: SourceOutcome::Read {
-                    sockets: 5,
-                    parse_errors: 1
-                }
+                outcome: read(7, 1)
             },
             SourceStatus {
                 file: SourceFile::Tcp6,
-                outcome: SourceOutcome::Read {
-                    sockets: 3,
-                    parse_errors: 0
-                }
+                outcome: read(3, 0)
             },
             SourceStatus {
                 file: SourceFile::Udp,
-                outcome: SourceOutcome::Read {
-                    sockets: 2,
-                    parse_errors: 0
-                }
+                outcome: read(2, 0)
             },
             SourceStatus {
                 file: SourceFile::Udp6,
-                outcome: SourceOutcome::Read {
-                    sockets: 0,
-                    parse_errors: 0
-                }
+                outcome: read(2, 0)
             },
         ]
     );
@@ -194,20 +217,20 @@ fn collects_every_fixture_socket_with_owners() {
 
 #[test]
 fn missing_ipv6_tables_are_reported_absent() {
-    let dir =
-        std::env::temp_dir().join(format!("silentwire-fixture-noipv6-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new();
     for name in ["tcp", "udp"] {
-        fs::copy(fixtures().join("proc_net").join(name), dir.join(name)).unwrap();
+        fs::copy(
+            fixtures().join("proc_net").join(name),
+            dir.path().join(name),
+        )
+        .unwrap();
     }
 
-    let snapshot = Collector::with_paths(&dir, fixtures().join("passwd")).snapshot();
-    assert_eq!(snapshot.sockets.len(), 7);
+    let snapshot = Collector::with_paths(dir.path(), fixtures().join("passwd")).snapshot();
+    assert_eq!(snapshot.sockets.len(), 9);
     assert_eq!(snapshot.sources[1].outcome, SourceOutcome::Absent);
     assert_eq!(snapshot.sources[3].outcome, SourceOutcome::Absent);
     assert!(!snapshot.has_failures());
-
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -222,14 +245,24 @@ fn missing_passwd_file_shows_uids_without_usernames() {
 }
 
 #[test]
-fn missing_proc_net_directory_reports_absent_sources_without_panicking() {
+fn missing_proc_net_directory_is_reported_as_failure() {
     let snapshot =
         Collector::with_paths(fixtures().join("no-such-dir"), fixtures().join("passwd")).snapshot();
     assert!(snapshot.sockets.is_empty());
-    assert!(
-        snapshot
-            .sources
-            .iter()
-            .all(|s| s.outcome == SourceOutcome::Absent)
-    );
+    assert!(snapshot.has_failures());
+    assert!(matches!(
+        snapshot.sources[0].outcome,
+        SourceOutcome::Failed(_)
+    ));
+    assert!(matches!(
+        snapshot.sources[2].outcome,
+        SourceOutcome::Failed(_)
+    ));
+    assert_eq!(snapshot.sources[1].outcome, SourceOutcome::Absent);
+}
+
+#[test]
+fn uid_zero_resolves_to_root_with_the_real_password_file() {
+    let snapshot = Collector::with_paths(fixtures().join("proc_net"), "/etc/passwd").snapshot();
+    assert_eq!(snapshot.sockets[0].owner, known(0, Some("root")));
 }

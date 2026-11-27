@@ -33,8 +33,10 @@ principle: NSS modules run inside the calling process, and some (for example
 `libnss-ldap`) open network connections themselves. SilentWire could then open network
 sockets on managed machines.
 
-- `/etc/passwd` is re-read only when its modification time changes; results, including
-  failed lookups, are cached for the life of the process.
+- `/etc/passwd` is re-read only when its modification time or size changes; the parsed
+  UID → name map is kept for the life of the process. If the file becomes unreadable,
+  all usernames are unresolved (UIDs displayed) until it can be read again.
+  (Implementation clarification, 2026-11-27; the decision is unchanged.)
 - If a UID is not found in `/etc/passwd`, the numeric UID is displayed in place of the
   username.
 - Parsing is a pure function and is tested with fixtures; malformed lines are skipped.

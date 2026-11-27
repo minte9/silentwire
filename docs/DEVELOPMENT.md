@@ -48,7 +48,8 @@ first failure.
 ### Code-level rules enforced by the compiler
 
 - `#![forbid(unsafe_code)]` in every SilentWire crate. Any exception requires an ADR.
-- Clippy lints `unwrap_used`, `expect_used` and `panic` are denied in non-test code.
+- Clippy lints `unwrap_used`, `expect_used`, `panic` and `indexing_slicing` are denied in
+  non-test code; `missing_docs` warns (an error under `-D warnings`).
 - The toolchain version is pinned in `rust-toolchain.toml`; changing it requires
   approval.
 

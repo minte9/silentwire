@@ -113,8 +113,10 @@ Definitions:
   IPv4, `tcp6`/`udp6` = IPv6). IPv4-mapped addresses in IPv6 sockets
   (`::ffff:192.0.2.1`) keep family V6 and are displayed in that mapped form, as `ss`
   does. A V6 listener on `::` may also accept IPv4 connections.
-- **Owner unknown** applies to TIME_WAIT sockets, for which the kernel always reports
-  UID 0. Other states keep the reported UID, even when the inode is 0.
+- **Owner unknown** applies to kernel timewait minisockets: TIME_WAIT sockets and
+  orphaned FIN-WAIT-2 sockets printed in the 12-field timewait layout, for which the
+  kernel always reports UID 0 and inode 0. Other states keep the reported UID, even
+  when the inode is 0 (orphaned full sockets, request sockets).
 
 ### Snapshot and error behaviour
 
@@ -229,8 +231,9 @@ Table-driven tests covering:
   produce `State::Unknown(code)`, never a panic.
 - UDP state mapping (`07` → UNCONN, `01` → ESTAB).
 - Remote address `0.0.0.0:0` / `[::]:0` → `remote: None`.
-- TIME_WAIT sockets → `Owner::Unknown`, not root. Other states with inode 0
-  (e.g. FIN_WAIT) keep their UID and get `inode: None`.
+- Timewait minisockets (TIME_WAIT, FIN-WAIT-2 in 12-field layout) → `Owner::Unknown`,
+  not root. Orphaned full sockets and request sockets with inode 0 keep their UID and
+  get `inode: None`.
 - Header line skipped; empty file; trailing whitespace.
 - Malformed lines (missing fields, invalid hexadecimal, wrong address length, overflow)
   are skipped and counted in the snapshot's parse-error counter; the remaining lines
@@ -301,8 +304,10 @@ id -u                          # expected: non-zero
 2. Normalises all listings to `protocol state local remote owner`, removing the
    `%interface` suffix that `ss` adds for sockets bound to a device (not available in
    `/proc/net`).
-3. Interprets `ss` owners: a `uid:<n>` field means UID n; no `uid:` field with a
-   non-zero inode means UID 0 (`ss` omits `uid:0`); TIME_WAIT means unknown owner.
+3. Interprets `ss` owners: a `uid:<n>` field means UID n; a `timer:(timewait,...)`
+   field means a timewait minisocket with unknown owner; otherwise UID 0 (`ss` omits
+   `uid:0`). SYN-RECV owners are not compared (`/proc` shows the listener's UID, `ss`
+   none).
 4. Treats sockets present in **both** probe runs as stable, and reports every stable
    socket that is missing from `ss` or has a different state or owner.
 
@@ -369,10 +374,18 @@ UI criteria in M3.
 
 ## 12. Implementation Notes and Deviations
 
+- The public API is `Collector::new()` / `Collector::snapshot()` instead of a free
+  function `collect_snapshot()`, so the username cache persists between snapshots.
 - `error.rs` was not needed: `Collector::snapshot()` never fails as a whole and
   per-table failures are reported as `SourceOutcome::Failed(reason)`.
-- Any missing table (not only `tcp6`/`udp6`) is reported as `Absent`; on Linux the
-  IPv4 tables always exist when networking is enabled.
+- After review: a table over the size limit is reported as
+  `SourceOutcome::Truncated` and its leading sockets are kept, instead of discarding
+  the whole table; records are de-duplicated by (protocol, family, inode).
+- After review: orphaned FIN-WAIT-2 sockets are also timewait minisockets with UID 0
+  and are shown with an unknown owner (confirmed on the reference machine).
+- The probe additionally escapes invisible Unicode format characters (bidirectional
+  overrides, zero-width characters) and rejects non-UTF-8 arguments.
+- `deny.toml` bans network-client and TLS crates as a tripwire for NFR-006.
 - `compare-ss.sh` takes four listings per round (probe, ss, probe, ss) and checks
   stable sockets in both directions, and it also compares inode numbers, which makes
   the match stricter than planned.

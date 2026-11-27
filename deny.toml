@@ -6,7 +6,10 @@ targets = ["x86_64-unknown-linux-gnu"]
 all-features = true
 
 [advisories]
-# Vulnerabilities, unmaintained and yanked crates are errors by default.
+# Vulnerabilities are always errors; the following make the other checks explicit.
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
 ignore = []
 
 [licenses]
@@ -34,7 +37,15 @@ ignore = false
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
-deny = []
+# Tripwire for NFR-006 (no network access): network client and TLS crates are banned.
+deny = [
+    { crate = "reqwest", reason = "NFR-006: SilentWire makes no network connections" },
+    { crate = "ureq", reason = "NFR-006: SilentWire makes no network connections" },
+    { crate = "hyper", reason = "NFR-006: SilentWire makes no network connections" },
+    { crate = "curl", reason = "NFR-006: SilentWire makes no network connections" },
+    { crate = "openssl-sys", reason = "NFR-006: SilentWire makes no network connections" },
+    { crate = "rustls", reason = "NFR-006: SilentWire makes no network connections" },
+]
 skip = []
 skip-tree = []
 

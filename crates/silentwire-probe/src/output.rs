@@ -23,7 +23,8 @@ pub fn sanitize_field(text: &str) -> String {
     }
 }
 
-/// Escapes free text for a comment line: control characters and backslashes only.
+/// Escapes free text for a comment line: control characters, invisible formatting
+/// characters and backslashes; spaces are kept.
 pub fn sanitize_text(text: &str) -> String {
     escape(text, false)
 }
@@ -33,13 +34,33 @@ fn escape(text: &str, escape_whitespace: bool) -> String {
     for c in text.chars() {
         if c == '\\' {
             out.push_str("\\\\");
-        } else if c.is_control() || (escape_whitespace && c.is_whitespace()) {
+        } else if c.is_control()
+            || is_invisible_format(c)
+            || (escape_whitespace && c.is_whitespace())
+        {
             let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
         } else {
             out.push(c);
         }
     }
     out
+}
+
+/// Unicode format characters (category Cf) that are invisible or reorder text, and
+/// could make a name look like a different one: soft hyphen, Arabic letter mark,
+/// Mongolian vowel separator, zero-width characters, directional marks, embeddings,
+/// overrides and isolates, word joiner and invisible operators, and the byte order mark.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{AD}'
+            | '\u{61C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
 }
 
 /// Renders one socket as a line of columns.
@@ -92,6 +113,14 @@ pub fn render_sources(snapshot: &Snapshot) -> String {
                 out,
                 "# source {name}: read, {sockets} sockets, {parse_errors} parse errors"
             ),
+            SourceOutcome::Truncated {
+                sockets,
+                parse_errors,
+                limit,
+            } => writeln!(
+                out,
+                "# source {name}: TRUNCATED at {limit} bytes, {sockets} sockets, {parse_errors} parse errors"
+            ),
             SourceOutcome::Absent => writeln!(out, "# source {name}: absent"),
             SourceOutcome::Failed(reason) => {
                 writeln!(out, "# source {name}: FAILED: {}", sanitize_text(reason))
@@ -127,6 +156,15 @@ mod tests {
         assert_eq!(sanitize_field("back\\slash"), "back\\\\slash");
         assert_eq!(sanitize_field("\u{85}"), "\\u{85}");
         assert_eq!(sanitize_field(""), "\\u{0}");
+    }
+
+    #[test]
+    fn invisible_format_characters_are_escaped() {
+        assert_eq!(sanitize_field("root\u{202E}xyz"), "root\\u{202e}xyz");
+        assert_eq!(sanitize_field("a\u{200B}b"), "a\\u{200b}b");
+        assert_eq!(sanitize_field("\u{FEFF}x"), "\\u{feff}x");
+        assert_eq!(sanitize_text("x\u{2066}y"), "x\\u{2066}y");
+        assert_eq!(sanitize_field("café"), "café");
     }
 
     #[test]
@@ -200,6 +238,14 @@ mod tests {
                     file: SourceFile::Udp,
                     outcome: SourceOutcome::Failed("read failed: x\ny".into()),
                 },
+                SourceStatus {
+                    file: SourceFile::Udp6,
+                    outcome: SourceOutcome::Truncated {
+                        sockets: 2,
+                        parse_errors: 0,
+                        limit: 100,
+                    },
+                },
             ],
         };
         assert_eq!(
@@ -207,7 +253,8 @@ mod tests {
             "PROTO STATE LOCAL REMOTE UID USER INODE\n\
              # source tcp: read, 3 sockets, 1 parse errors\n\
              # source tcp6: absent\n\
-             # source udp: FAILED: read failed: x\\u{a}y\n"
+             # source udp: FAILED: read failed: x\\u{a}y\n\
+             # source udp6: TRUNCATED at 100 bytes, 2 sockets, 0 parse errors\n"
         );
     }
 }

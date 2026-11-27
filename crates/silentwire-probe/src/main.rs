@@ -35,8 +35,14 @@ enum Command {
     Help,
 }
 
-fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
-    let args: Vec<String> = args.into_iter().collect();
+fn parse_args<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Result<Command, String> {
+    let args = args
+        .into_iter()
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| "arguments must be valid UTF-8".to_string())
+        })
+        .collect::<Result<Vec<String>, String>>()?;
     match args.as_slice() {
         [] => Ok(Command::Print),
         [flag] if flag == "--help" || flag == "-h" => Ok(Command::Help),
@@ -65,8 +71,10 @@ fn bench(collector: &mut Collector, runs: usize) -> (String, bool) {
     let mut last = warm_up;
     for _ in 0..runs {
         let started = Instant::now();
-        last = collector.snapshot();
+        let snapshot = collector.snapshot();
+        // Measure before the previous snapshot is dropped.
         samples.push(started.elapsed());
+        last = snapshot;
         failed |= last.has_failures();
     }
 
@@ -91,7 +99,7 @@ fn bench(collector: &mut Collector, runs: usize) -> (String, bool) {
 }
 
 fn main() -> ExitCode {
-    let command = match parse_args(std::env::args().skip(1)) {
+    let command = match parse_args(std::env::args_os().skip(1)) {
         Ok(command) => command,
         Err(message) => {
             eprintln!("silentwire-probe: {message}\n\n{USAGE}");
@@ -127,8 +135,15 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
+    fn args(list: &[&str]) -> Vec<std::ffi::OsString> {
+        list.iter().map(std::ffi::OsString::from).collect()
+    }
+
+    #[test]
+    fn rejects_non_utf8_arguments() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
+        assert!(parse_args(vec![bad]).is_err());
     }
 
     #[test]

@@ -100,7 +100,10 @@ pub(crate) fn parse_passwd(text: &str) -> HashMap<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use crate::testutil::TempDir;
+    use std::fs::File;
+    use std::path::Path;
+    use std::time::Duration;
 
     #[test]
     fn parses_standard_entries() {
@@ -146,60 +149,65 @@ mod tests {
         assert_eq!(names.get(&9).map(String::as_str), Some("tiny"));
     }
 
-    fn temp_path(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "silentwire-owner-test-{}-{name}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir.join("passwd")
+    fn set_mtime(path: &Path, mtime: SystemTime) {
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
     }
 
     #[test]
-    fn directory_reloads_only_when_file_changes() {
-        let path = temp_path("reload");
-        fs::write(&path, "a:x:1:1::/:/bin/sh\n").unwrap();
-        let mut dir = UserDirectory::new(path.clone());
-        dir.refresh();
-        assert_eq!(dir.username(1).as_deref(), Some("a"));
-        assert_eq!(dir.username(2), None);
+    fn unchanged_file_is_not_reread_and_changed_file_is() {
+        let dir = TempDir::new();
+        let path = dir.path().join("passwd");
+        let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        fs::write(&path, "aaa:x:1:1::/:/bin/sh\n").unwrap();
+        set_mtime(&path, mtime);
+        let mut users = UserDirectory::new(path.clone());
+        users.refresh();
+        assert_eq!(users.username(1).as_deref(), Some("aaa"));
 
-        // Same size and (almost certainly) same mtime: an unchanged file is not re-read.
-        let stamp = dir.stamp;
-        dir.refresh();
-        assert_eq!(dir.stamp, stamp);
+        // Same length and same mtime: refresh must keep the cached content.
+        fs::write(&path, "bbb:x:1:1::/:/bin/sh\n").unwrap();
+        set_mtime(&path, mtime);
+        users.refresh();
+        assert_eq!(users.username(1).as_deref(), Some("aaa"));
 
-        // Appending changes the size, so the file is re-read.
-        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-        writeln!(file, "b:x:2:2::/:/bin/sh").unwrap();
-        drop(file);
-        dir.refresh();
-        assert_eq!(dir.username(2).as_deref(), Some("b"));
+        // A new mtime triggers a re-read.
+        set_mtime(&path, mtime + Duration::from_secs(1));
+        users.refresh();
+        assert_eq!(users.username(1).as_deref(), Some("bbb"));
 
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        // A size change alone also triggers a re-read.
+        fs::write(&path, "cccc:x:1:1::/:/bin/sh\n").unwrap();
+        set_mtime(&path, mtime + Duration::from_secs(1));
+        users.refresh();
+        assert_eq!(users.username(1).as_deref(), Some("cccc"));
     }
 
     #[test]
     fn missing_file_leaves_all_usernames_unresolved() {
-        let path = temp_path("missing");
+        let dir = TempDir::new();
+        let path = dir.path().join("passwd");
         fs::write(&path, "a:x:1:1::/:/bin/sh\n").unwrap();
-        let mut dir = UserDirectory::new(path.clone());
-        dir.refresh();
-        assert_eq!(dir.username(1).as_deref(), Some("a"));
+        let mut users = UserDirectory::new(path.clone());
+        users.refresh();
+        assert_eq!(users.username(1).as_deref(), Some("a"));
         fs::remove_file(&path).unwrap();
-        dir.refresh();
-        assert_eq!(dir.username(1), None);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        users.refresh();
+        assert_eq!(users.username(1), None);
     }
 
     #[test]
     fn non_utf8_bytes_do_not_prevent_parsing() {
-        let path = temp_path("nonutf8");
+        let dir = TempDir::new();
+        let path = dir.path().join("passwd");
         fs::write(&path, b"caf\xe9:x:3:3::/:/bin/sh\nok:x:4:4::/:/bin/sh\n").unwrap();
-        let mut dir = UserDirectory::new(path.clone());
-        dir.refresh();
-        assert_eq!(dir.username(3).as_deref(), Some("caf\u{FFFD}"));
-        assert_eq!(dir.username(4).as_deref(), Some("ok"));
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        let mut users = UserDirectory::new(path);
+        users.refresh();
+        assert_eq!(users.username(3).as_deref(), Some("caf\u{FFFD}"));
+        assert_eq!(users.username(4).as_deref(), Some("ok"));
     }
 }

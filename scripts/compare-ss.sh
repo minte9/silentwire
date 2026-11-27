@@ -19,12 +19,18 @@
 #   - `%interface` suffixes are removed (not available in /proc/net);
 #   - `*:port` (dual-stack IPv6 wildcard) becomes `[::]:port`;
 #   - a peer of the form `<addr>:*` means "not connected" and becomes `*`;
-#   - `uid:N` gives the owner; ss omits `uid:0`, so a missing uid means 0, except for
-#     TIME-WAIT sockets, whose owner is unknown;
-#   - `ino:0` becomes `-` (no inode).
+#   - `uid:N` gives the owner. ss omits `uid:0`, so a missing uid means 0, except for
+#     kernel timewait minisockets (`timer:(timewait,...)`: TIME-WAIT and orphaned
+#     FIN-WAIT-2), whose owner is unknown;
+#   - `ino:0` becomes `-` (no inode);
+#   - for SYN-RECV request sockets the owner is not compared (`-` on both sides):
+#     /proc/net reports the listener's UID while ss (netlink) reports none.
 #
 # Finally, usernames printed by the probe are checked against /etc/passwd and
-# compared with `getent passwd` for information.
+# compared with `getent passwd` for information. Note: `getent` uses the system's
+# NSS configuration, which on LDAP/SSSD machines may contact a directory server.
+# Printed names are passed through `cat -v` so control characters cannot reach the
+# terminal.
 #
 # Exit status: 0 if every round passes, 1 otherwise.
 set -euo pipefail
@@ -48,7 +54,7 @@ trap 'rm -rf "$work"' EXIT
 
 normalise_probe() {
     awk '$1 == "PROTO" || $1 ~ /^#/ { next }
-         { print $1, $2, $3, $4, $5, $7 }' | sort
+         { owner = ($2 == "SYN-RECV") ? "-" : $5; print $1, $2, $3, $4, owner, $7 }' | sort
 }
 
 normalise_ss() {
@@ -68,7 +74,8 @@ normalise_ss() {
             if ($f ~ /^uid:/) uid = substr($f, 5)
             if ($f ~ /^ino:/ && $f != "ino:0") ino = substr($f, 5)
         }
-        if (uid == "") uid = ($2 == "TIME-WAIT") ? "unknown" : "0"
+        if (uid == "") uid = (index($0, "timer:(timewait") > 0) ? "unknown" : "0"
+        if ($2 == "SYN-RECV") uid = "-"
         print $1, $2, local, peer, uid, ino
     }' | sort
 }
@@ -105,15 +112,17 @@ for round in $(seq 1 "$rounds"); do
 done
 
 echo "usernames (probe vs /etc/passwd, getent for information):"
-awk '$1 != "PROTO" && $1 !~ /^#/ && $5 != "unknown" { print $5, $6 }' "$work/p1.raw" | sort -u -n |
+# The loop reads from process substitution, not a pipe, so `failed` is not lost in a
+# subshell.
 while read -r uid user; do
     expected=$(awk -F: -v u="$uid" '$3 == u { print $1; exit }' /etc/passwd)
     [ -n "$expected" ] || expected="$uid"
     nss=$(getent passwd "$uid" | cut -d: -f1 || true)
     status=ok
     if [ "$user" != "$expected" ]; then status=MISMATCH; failed=1; fi
-    printf '  uid %-6s probe=%-20s passwd=%-20s getent=%-20s %s\n' "$uid" "$user" "$expected" "${nss:--}" "$status"
-done
+    printf '  uid %-6s probe=%-20s passwd=%-20s getent=%-20s %s\n' \
+        "$uid" "$user" "$expected" "${nss:--}" "$status" | cat -v
+done < <(awk '$1 != "PROTO" && $1 !~ /^#/ && $5 != "unknown" { print $5, $6 }' "$work/p1.raw" | sort -u -n)
 
 if [ "$failed" -eq 0 ]; then
     echo "RESULT: PASS"

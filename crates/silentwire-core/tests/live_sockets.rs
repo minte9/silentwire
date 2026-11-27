@@ -151,6 +151,35 @@ fn tcp_time_wait_has_unknown_owner_and_no_inode() {
     }
 }
 
+#[test]
+fn tcp_orphaned_fin_wait_2_has_unknown_owner() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server_addr = listener.local_addr().unwrap();
+    let client = TcpStream::connect(server_addr).unwrap();
+    let client_addr = client.local_addr().unwrap();
+    // Keep the server side open: after the client closes, it waits in FIN-WAIT-2 for
+    // the server's FIN, as a kernel timewait minisocket (UID 0, inode 0).
+    let (_server, _) = listener.accept().unwrap();
+    drop(client);
+
+    let mut collector = Collector::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snapshot = collector.snapshot();
+        let found = find(&snapshot, Protocol::Tcp, client_addr, Some(server_addr));
+        if let Some(socket) = found.iter().find(|s| s.state == State::FinWait2) {
+            assert_eq!(socket.owner, Owner::Unknown, "{socket:?}");
+            assert_eq!(socket.inode, None);
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no FIN-WAIT-2 socket for {client_addr} -> {server_addr}; found {found:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn check_udp(bind: &str, family: IpFamily) {
     let unconnected = UdpSocket::bind(bind).unwrap();
     let peer = UdpSocket::bind(bind).unwrap();
@@ -207,6 +236,9 @@ fn live_snapshot_reads_all_tables_without_parse_errors() {
             }
             silentwire_core::SourceOutcome::Failed(reason) => {
                 panic!("{:?} failed: {reason}", source.file)
+            }
+            silentwire_core::SourceOutcome::Truncated { .. } => {
+                panic!("{:?} unexpectedly truncated", source.file)
             }
         }
     }

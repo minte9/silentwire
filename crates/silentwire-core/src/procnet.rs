@@ -9,6 +9,11 @@
 //!
 //! Addresses are hexadecimal 32-bit words printed in the kernel's native byte order
 //! (one word for IPv4, four for IPv6); ports are hexadecimal in network order.
+//!
+//! TCP lines for kernel *timewait minisockets* have exactly 12 fields and report UID 0
+//! and inode 0. They represent TIME_WAIT sockets and orphaned FIN-WAIT-2 sockets (the
+//! application already closed them); they have no owner. Request sockets (SYN-RECV)
+//! also have 12 fields but report the listener's UID.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -22,6 +27,8 @@ pub(crate) struct RawSocket {
     pub state: State,
     pub uid: u32,
     pub inode: u64,
+    /// `true` for kernel timewait minisockets, which have no owner.
+    pub timewait: bool,
 }
 
 /// Result of parsing one table.
@@ -38,6 +45,9 @@ const FIELD_REMOTE: usize = 2;
 const FIELD_STATE: usize = 3;
 const FIELD_UID: usize = 7;
 const FIELD_INODE: usize = 9;
+
+/// Number of fields in a timewait-minisocket line (`get_timewait4_sock` and v6).
+const TIMEWAIT_FIELD_COUNT: usize = 12;
 
 /// Parses the full contents of one table.
 ///
@@ -64,8 +74,15 @@ fn parse_line(line: &str, family: IpFamily) -> Option<RawSocket> {
     let local = parse_endpoint(fields.get(FIELD_LOCAL)?, family)?;
     let remote = parse_endpoint(fields.get(FIELD_REMOTE)?, family)?;
     let state_code = parse_hex_u8(fields.get(FIELD_STATE)?)?;
-    let uid = fields.get(FIELD_UID)?.parse::<u32>().ok()?;
-    let inode = fields.get(FIELD_INODE)?.parse::<u64>().ok()?;
+    let uid = strict_decimal(fields.get(FIELD_UID)?)?
+        .parse::<u32>()
+        .ok()?;
+    let inode = strict_decimal(fields.get(FIELD_INODE)?)?
+        .parse::<u64>()
+        .ok()?;
+    let state = State::from_code(state_code);
+    let timewait = state == State::TimeWait
+        || (state == State::FinWait2 && fields.len() == TIMEWAIT_FIELD_COUNT);
 
     let remote = if remote.ip().is_unspecified() && remote.port() == 0 {
         None
@@ -75,9 +92,10 @@ fn parse_line(line: &str, family: IpFamily) -> Option<RawSocket> {
     Some(RawSocket {
         local,
         remote,
-        state: State::from_code(state_code),
+        state,
         uid,
         inode,
+        timewait,
     })
 }
 
@@ -125,6 +143,13 @@ fn parse_hex_u8(hex: &str) -> Option<u8> {
         return None;
     }
     u8::from_str_radix(strict_hex(hex)?, 16).ok()
+}
+
+/// Returns the input only if it consists solely of ASCII decimal digits.
+///
+/// `str::parse` alone would also accept a leading `+`.
+fn strict_decimal(s: &str) -> Option<&str> {
+    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then_some(s)
 }
 
 /// Returns the input only if it consists solely of ASCII hexadecimal digits.
@@ -203,6 +228,7 @@ mod tests {
                 state: State::Listen,
                 uid: 0,
                 inode: 48505,
+                timewait: false,
             }]
         );
     }
@@ -288,6 +314,7 @@ mod tests {
                 "18446744073709551616",
             ), // inode overflow
             line("0100007F:0035", "00000000:0000", "0A", "0", "x"), // bad inode
+            line("0100007F:0035", "00000000:0000", "0A", "+5", "1"), // signed uid
             line("€€€€€€€€:0035", "00000000:0000", "0A", "0", "1"), // non-ASCII
         ];
         let mut text = good.clone();
@@ -322,5 +349,38 @@ mod tests {
             "1",
         );
         assert_eq!(parse_table(&text, IpFamily::V6).parse_errors, 1);
+    }
+
+    /// A kernel timewait-minisocket line (12 fields), as printed by `get_timewait4_sock`.
+    fn tw_line(local: &str, remote: &str, state: &str) -> String {
+        format!(
+            "   7: {local} {remote} {state} 00000000:00000000 03:00000A1C 00000000     0        0 0 3 0000000000000000"
+        )
+    }
+
+    #[test]
+    fn timewait_minisockets_are_flagged() {
+        let text = [
+            tw_line("0100007F:C738", "0100007F:01BB", "06"), // TIME_WAIT
+            tw_line("0100007F:C739", "0100007F:01BB", "05"), // orphaned FIN-WAIT-2
+        ]
+        .join("\n");
+        let table = parse_table(&text, IpFamily::V4);
+        assert_eq!(table.parse_errors, 0);
+        assert_eq!(table.sockets.len(), 2);
+        assert!(table.sockets.iter().all(|s| s.timewait));
+    }
+
+    #[test]
+    fn full_sockets_and_request_sockets_are_not_timewait() {
+        // Full FIN-WAIT-2 socket still held by an application (17 fields).
+        let full = line("0100007F:C739", "0100007F:01BB", "05", "1000", "555");
+        // Request socket (12 fields) reports the listener's UID.
+        let request = "   1: 0100007F:01BB 0100007F:C73A 03 00000000:00000000 01:00000064 00000000  1000        0 0 1 0000000000000000";
+        let table = parse_table(&format!("{full}\n{request}"), IpFamily::V4);
+        assert_eq!(table.parse_errors, 0);
+        assert_eq!(table.sockets.len(), 2);
+        assert!(table.sockets.iter().all(|s| !s.timewait));
+        assert_eq!(table.sockets[1].uid, 1000);
     }
 }

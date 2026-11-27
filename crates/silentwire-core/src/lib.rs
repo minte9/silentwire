@@ -20,6 +20,8 @@ mod collect;
 mod model;
 mod owner;
 mod procnet;
+#[cfg(test)]
+mod testutil;
 
 pub use collect::Collector;
 pub use model::{

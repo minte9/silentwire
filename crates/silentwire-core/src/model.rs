@@ -120,7 +120,8 @@ pub enum Owner {
         /// Consumers display the numeric UID in that case (ADR-0006).
         username: Option<String>,
     },
-    /// The owner cannot be determined (TIME_WAIT sockets have no owner).
+    /// The owner cannot be determined: kernel timewait minisockets (TIME_WAIT and
+    /// orphaned FIN-WAIT-2 sockets) have no owner.
     Unknown,
 }
 
@@ -220,7 +221,17 @@ pub enum SourceOutcome {
         /// Number of malformed lines skipped.
         parse_errors: usize,
     },
-    /// The table does not exist (for example, IPv6 disabled).
+    /// The table exceeded the size limit; only the sockets in its first `limit`
+    /// bytes were read. The snapshot is incomplete.
+    Truncated {
+        /// Number of sockets parsed before the limit.
+        sockets: usize,
+        /// Number of malformed lines skipped.
+        parse_errors: usize,
+        /// The size limit in bytes.
+        limit: u64,
+    },
+    /// The IPv6 table does not exist (IPv6 disabled).
     Absent,
     /// The table exists but could not be read.
     Failed(String),
@@ -245,11 +256,15 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// `true` if any source table failed to be read.
+    /// `true` if any source table failed or was truncated, i.e. the snapshot is
+    /// incomplete.
     pub fn has_failures(&self) -> bool {
-        self.sources
-            .iter()
-            .any(|s| matches!(s.outcome, SourceOutcome::Failed(_)))
+        self.sources.iter().any(|s| {
+            matches!(
+                s.outcome,
+                SourceOutcome::Failed(_) | SourceOutcome::Truncated { .. }
+            )
+        })
     }
 }
 

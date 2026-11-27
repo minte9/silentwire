@@ -49,6 +49,10 @@ def main() -> int:
     except OSError as error:
         print(f"stopped early: {error}", file=sys.stderr)
 
+    if len(sockets) != args.count:
+        print(f"socket-load: ERROR: created only {len(sockets)} of {args.count} sockets",
+              file=sys.stderr)
+        return 1
     print(f"socket-load: created {len(sockets)} sockets "
           f"(listener {address[0]}:{address[1]}); press Ctrl+C to release", flush=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
