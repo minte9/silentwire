@@ -15,8 +15,8 @@ after the Ubuntu 20.04 compatibility spike).
 │   ┌───────────────────────┐   latest      ┌─────────────────────────────┐     │
 │   │ filter bar, table and │◀─ prepared ───│ every 2 s (start to start): │     │
 │   │ status line; filters  │   rows slot   │  1. read socket tables      │     │
-│   │ prepared keys; repaints│              │  2. resolve owners/processes│     │
-│   │ on data/input or 1 s  │── stop ──────▶│  3. rows and filter keys    │     │
+│   │ use prepared keys;    │               │  2. resolve owners/processes│     │
+│   │ repaint on data/input │── stop ──────▶│  3. rows and filter keys    │     │
 │   └───────────────────────┘               │  4. publish, wake the UI    │     │
 │                                           └─────────────────────────────┘     │
 │                       both use: silentwire-core (library, no GUI)             │
