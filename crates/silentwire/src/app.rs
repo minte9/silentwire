@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use silentwire_core::Collector;
+use silentwire_core::filter::{Filter, StateCategory};
 
 use crate::frame_stats::FrameStats;
 use crate::view::{self, Cell, Prepared, Row};
@@ -39,6 +40,12 @@ pub struct SilentWireApp {
     /// Time since the last snapshot was applied, as of the previous frame (frame
     /// statistics are reported by eframe one frame late).
     previous_frame_since_applied: Option<Duration>,
+    /// Current filter choices (FR-002); not saved between runs.
+    filter: Filter,
+    /// Raw contents of the search field.
+    search_input: String,
+    /// Rows passing the filter (recomputed only when snapshot or filter change).
+    visible: view::VisibleRows,
 }
 
 impl SilentWireApp {
@@ -54,6 +61,9 @@ impl SilentWireApp {
             shown: None,
             frame_stats: FrameStats::from_env(),
             previous_frame_since_applied: None,
+            filter: Filter::default(),
+            search_input: String::new(),
+            visible: view::VisibleRows::default(),
         }
     }
 
@@ -83,6 +93,64 @@ impl SilentWireApp {
         {
             eprintln!("{report}");
         }
+    }
+
+    /// Recomputes the visible rows if the snapshot or the filter changed.
+    fn update_visible(&mut self) {
+        if let Some(shown) = &self.shown {
+            self.visible
+                .update(shown.sequence, &shown.prepared.keys, &self.filter);
+        }
+    }
+
+    /// The filter bar (FR-002). Changes take effect in the same frame.
+    fn filter_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.filter.tcp, "TCP");
+            ui.checkbox(&mut self.filter.udp, "UDP");
+            ui.separator();
+            ui.checkbox(&mut self.filter.ipv4, "IPv4");
+            ui.checkbox(&mut self.filter.ipv6, "IPv6");
+            ui.separator();
+            let filter = &mut self.filter;
+            ui.menu_button(view::state_menu_text(filter), |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("All").clicked() {
+                        StateCategory::ALL
+                            .iter()
+                            .for_each(|&c| filter.set_state_shown(c, true));
+                    }
+                    if ui.button("None").clicked() {
+                        StateCategory::ALL
+                            .iter()
+                            .for_each(|&c| filter.set_state_shown(c, false));
+                    }
+                });
+                for category in StateCategory::ALL {
+                    let mut shown = filter.state_shown(category);
+                    if ui.checkbox(&mut shown, category.label()).changed() {
+                        filter.set_state_shown(category, shown);
+                    }
+                }
+            });
+            ui.separator();
+            ui.checkbox(&mut self.filter.show_loopback, "Show loopback");
+            ui.separator();
+            ui.label("Search:");
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut self.search_input)
+                    .hint_text("process, PID, user, UID, address, port")
+                    .desired_width(260.0),
+            );
+            if search.changed() {
+                self.filter.set_search(&self.search_input);
+            }
+            let clear = egui::Button::new("Clear filters");
+            if ui.add_enabled(!self.filter.is_default(), clear).clicked() {
+                self.filter = Filter::default();
+                self.search_input.clear();
+            }
+        });
     }
 
     fn monitoring_problem(&self) -> Option<String> {
@@ -122,7 +190,7 @@ fn cell(ui: &mut egui::Ui, cell: &Cell) {
     }
 }
 
-fn table(ui: &mut egui::Ui, rows: &[Row]) {
+fn table(ui: &mut egui::Ui, rows: &[Row], visible: &[usize]) {
     TableBuilder::new(ui)
         .striped(true)
         .resizable(true)
@@ -147,8 +215,8 @@ fn table(ui: &mut egui::Ui, rows: &[Row]) {
             }
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, rows.len(), |mut table_row| {
-                let Some(row) = rows.get(table_row.index()) else {
+            body.rows(ROW_HEIGHT, visible.len(), |mut table_row| {
+                let Some(row) = visible.get(table_row.index()).and_then(|&i| rows.get(i)) else {
                     return;
                 };
                 table_row.col(|ui| {
@@ -182,6 +250,13 @@ impl eframe::App for SilentWireApp {
         self.refresh();
         let problem = self.monitoring_problem();
 
+        egui::Panel::top("filters").show(ui, |ui| {
+            ui.add_space(4.0);
+            self.filter_bar(ui);
+            ui.add_space(2.0);
+        });
+        self.update_visible();
+
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.add_space(2.0);
             if let Some(problem) = &problem {
@@ -193,7 +268,8 @@ impl eframe::App for SilentWireApp {
                         ui.label(warning_text(ui, warning));
                     }
                     ui.label(format!(
-                        "{} · {}",
+                        "{} · {} · {}",
+                        view::counts_text(self.visible.indices().len(), shown.prepared.rows.len()),
                         shown.prepared.status.summary,
                         view::updated_text(shown.applied_at.elapsed())
                     ));
@@ -208,7 +284,11 @@ impl eframe::App for SilentWireApp {
 
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(shown) = &self.shown {
-                table(ui, &shown.prepared.rows);
+                if self.visible.indices().is_empty() && !shown.prepared.rows.is_empty() {
+                    ui.label("No connections match the filters.");
+                } else {
+                    table(ui, &shown.prepared.rows, self.visible.indices());
+                }
             }
         });
 
