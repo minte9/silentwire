@@ -49,3 +49,4 @@ Decisions taken by the Product Owner. Architectural decisions are elaborated in
 | D42 | 2026-11-27 | M3 accepted and merged into `master` locally; no push. Delegated to Claude Code. | ROADMAP.md |
 | D43 | 2026-11-27 | FR-001 known limitations extended after M3 (GNOME/X11 only, no accessibility, monitoring stops when the window closes, X11 window exposure, Mesa NSS lookup). Delegated to Claude Code. | FR-001 |
 | D44 | 2026-11-27 | FR-002 approved with changes: free text also matches user name and UID; case-insensitive substring matching; nothing hidden by default; "flagged only" filter postponed to M5; no column sorting in the MVP. | FR-002 |
+| D45 | 2026-11-27 | M4 plan approved with decision A1: search field supports typing only, no system clipboard (keeps D36 bans). M4 started on `m4-filtering`. | `docs/plans/M4-filtering.md` |
