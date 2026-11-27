@@ -187,6 +187,17 @@ cargo run --release -p silentwire
 - "Unknown" owners and processes are not searchable words (only real values are), so
   searching "1001" never matches a connection without an owner.
 
+### Validation status
+
+- Manual filter checks (§6 items 1–3): done by the Product Owner on 2026-11-27 ("it
+  ok") on the build before the review fixes; the state menu and name search changed
+  afterwards (§9).
+- NFR re-measurement (§6 items 4–5, acceptance criterion 3): **not performed**. The
+  run was stopped at the Product Owner's request after about 3 minutes, before any
+  result (D46). The last complete measurements are from M3 (`docs/plans/M3-desktop-ui.md`
+  §12). M4 adds a filter key per row (memory) and a scan of the keys when the filter or
+  snapshot changes (UI thread); their effect on NFR-003/004/005 is not measured.
+
 ## 11. Decisions Requiring Approval
 
 1. Approve this plan and the start of M4.
