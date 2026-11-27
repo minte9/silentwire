@@ -110,29 +110,37 @@ impl SilentWireApp {
             ui.checkbox(&mut self.filter.udp, "UDP");
             ui.separator();
             ui.checkbox(&mut self.filter.ipv4, "IPv4");
-            ui.checkbox(&mut self.filter.ipv6, "IPv6");
+            ui.checkbox(&mut self.filter.ipv6, "IPv6").on_hover_text(
+                "Sockets of the IPv6 family. IPv6 sockets can also carry IPv4 connections \
+                 (shown as ::ffff:a.b.c.d); these count as IPv6.",
+            );
             ui.separator();
             let filter = &mut self.filter;
-            ui.menu_button(view::state_menu_text(filter), |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("All").clicked() {
-                        StateCategory::ALL
-                            .iter()
-                            .for_each(|&c| filter.set_state_shown(c, true));
-                    }
-                    if ui.button("None").clicked() {
-                        StateCategory::ALL
-                            .iter()
-                            .for_each(|&c| filter.set_state_shown(c, false));
+            // Keep the menu open while ticking several states; close on a click outside.
+            let config = egui::containers::menu::MenuConfig::new()
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            egui::containers::menu::MenuButton::new(view::state_menu_text(filter))
+                .config(config)
+                .ui(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("All").clicked() {
+                            StateCategory::ALL
+                                .iter()
+                                .for_each(|&c| filter.set_state_shown(c, true));
+                        }
+                        if ui.button("None").clicked() {
+                            StateCategory::ALL
+                                .iter()
+                                .for_each(|&c| filter.set_state_shown(c, false));
+                        }
+                    });
+                    for category in StateCategory::ALL {
+                        let mut shown = filter.state_shown(category);
+                        if ui.checkbox(&mut shown, category.label()).changed() {
+                            filter.set_state_shown(category, shown);
+                        }
                     }
                 });
-                for category in StateCategory::ALL {
-                    let mut shown = filter.state_shown(category);
-                    if ui.checkbox(&mut shown, category.label()).changed() {
-                        filter.set_state_shown(category, shown);
-                    }
-                }
-            });
             ui.separator();
             ui.checkbox(&mut self.filter.show_loopback, "Show loopback");
             ui.separator();
@@ -146,7 +154,8 @@ impl SilentWireApp {
                 self.filter.set_search(&self.search_input);
             }
             let clear = egui::Button::new("Clear filters");
-            if ui.add_enabled(!self.filter.is_default(), clear).clicked() {
+            let anything_to_clear = !self.filter.is_default() || !self.search_input.is_empty();
+            if ui.add_enabled(anything_to_clear, clear).clicked() {
                 self.filter = Filter::default();
                 self.search_input.clear();
             }

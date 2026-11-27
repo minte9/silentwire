@@ -47,8 +47,10 @@
   and "other" for unrecognised codes). The button shows "all", "none" or "N of 12".
 - If filters hide every connection, the table area says so ("No connections match the
   filters") instead of looking empty.
-- Search matches what the user sees: `1001`, `catalin`, `chrome`, `9475`, `:443`,
-  `192.168.` and `::1` all work.
+- Search matches the values of the listed fields (process, PID, user, UID, addresses,
+  ports): `1001`, `catalin`, `chrome`, `9475`, `chrome (9475)`, `:443`, `192.168.` and
+  `::1` all work. Words such as "unknown" or "none" and the protocol and state columns
+  are not searched (they have their own filters).
 
 ## 3. Design (explained for a backend engineer)
 
@@ -155,8 +157,12 @@ cargo run --release -p silentwire
 
 - The search text is typed by the user and only compared; it is never executed,
   logged or sent anywhere.
-- Displayed values remain escaped as in M3; matching uses the raw kernel values, so
-  escaping cannot hide a match.
+- Displayed values remain escaped as in M3. Names are searchable in their raw,
+  displayed and invisible-characters-removed forms (after review), so a name with
+  hidden characters is found both by its plain text and by what is displayed.
+- Search is a convenience, not a security boundary: a process chooses its own name
+  and can imitate another program or use look-alike letters. Its PID, address and
+  user always remain searchable.
 - No new dependencies (with decision A1); no clipboard access.
 
 ## 9. Known Limitations (expected)
@@ -164,6 +170,13 @@ cargo run --release -p silentwire
 - No paste from other applications (decision A1).
 - Filters are reset when the application restarts.
 - No regular expressions, no column sorting.
+- Searching by process name is not reliable against processes that deliberately choose
+  misleading names (look-alike letters, imitated "name (pid)" text); PID, address and
+  user are.
+- Case-insensitive matching is per-character lower-casing, not full Unicode case
+  folding (e.g. "ß" does not match "ss").
+- IPv4 connections carried on IPv6 sockets (`::ffff:a.b.c.d`) count as IPv6 for the
+  IP-version filter (hover note on the IPv6 checkbox).
 
 ## 10. Implementation Notes
 

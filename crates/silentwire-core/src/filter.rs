@@ -8,6 +8,7 @@
 use std::net::IpAddr;
 
 use crate::model::{IpFamily, Owner, Processes, Protocol, Socket, State};
+use crate::text::{display_name, fold_case, strip_invisible};
 
 /// State groups offered by the state filter; one per label the user sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,11 +92,23 @@ impl StateCategory {
         }
     }
 
+    /// Position in [`StateCategory::ALL`]; exhaustive, so a new category cannot be
+    /// mapped to another category's slot by accident.
     fn index(self) -> usize {
-        StateCategory::ALL
-            .iter()
-            .position(|&c| c == self)
-            .unwrap_or_default()
+        match self {
+            StateCategory::Established => 0,
+            StateCategory::Listen => 1,
+            StateCategory::TimeWait => 2,
+            StateCategory::Unconnected => 3,
+            StateCategory::SynSent => 4,
+            StateCategory::SynRecv => 5,
+            StateCategory::FinWait1 => 6,
+            StateCategory::FinWait2 => 7,
+            StateCategory::CloseWait => 8,
+            StateCategory::LastAck => 9,
+            StateCategory::Closing => 10,
+            StateCategory::Other => 11,
+        }
     }
 }
 
@@ -106,25 +119,36 @@ pub struct FilterKey {
     family: IpFamily,
     state: StateCategory,
     loopback: bool,
-    /// Lower-cased process names and PIDs, user name and UID, local and remote address
-    /// with port, separated by newlines.
+    /// Case-folded search text, values separated by newlines (see
+    /// [`FilterKey::from_socket`]).
     text: String,
 }
 
 impl FilterKey {
-    /// Builds the key for a socket. Process and user names are used as the kernel and
-    /// `/etc/passwd` report them (before display escaping).
+    /// Builds the key for a socket. Searchable values: process names and PIDs, user
+    /// name and UID, local and remote address with port.
+    ///
+    /// Each name is included in three forms, so a search finds it however the user
+    /// types it: as reported by the system, as displayed (escaped, see
+    /// [`display_name`]), and with invisible characters removed. Each process is also
+    /// included as displayed in the table, `name (pid)`.
     pub fn from_socket(socket: &Socket) -> FilterKey {
         let mut parts: Vec<String> = Vec::new();
+        let name_forms = |parts: &mut Vec<String>, name: &str| {
+            parts.push(name.to_string());
+            parts.push(display_name(name));
+            parts.push(strip_invisible(name));
+        };
         if let Processes::Observed(list) = &socket.processes {
             for process in list {
-                parts.push(process.name.clone());
+                name_forms(&mut parts, &process.name);
                 parts.push(process.pid.to_string());
+                parts.push(format!("{} ({})", display_name(&process.name), process.pid));
             }
         }
         if let Owner::Known { uid, username } = &socket.owner {
             if let Some(name) = username {
-                parts.push(name.clone());
+                name_forms(&mut parts, name);
             }
             parts.push(uid.to_string());
         }
@@ -137,7 +161,7 @@ impl FilterKey {
             family: socket.family,
             state: StateCategory::of(socket.state),
             loopback: is_loopback(socket.local.ip()),
-            text: parts.join("\n").to_lowercase(),
+            text: fold_case(&parts.join("\n")),
         }
     }
 }
@@ -199,7 +223,7 @@ impl Filter {
     /// Sets the free-text search. Matching ignores case and surrounding spaces; an
     /// empty search matches everything.
     pub fn set_search(&mut self, text: &str) {
-        self.search = text.trim().to_lowercase();
+        self.search = fold_case(text.trim());
     }
 
     /// `true` if this filter hides nothing.
@@ -235,7 +259,7 @@ mod tests {
             protocol,
             family,
             local: local.parse().unwrap(),
-            remote: Some("198.51.100.7:443".parse().unwrap()),
+            remote: Some("198.51.100.7:8443".parse().unwrap()),
             state,
             owner: Owner::Known {
                 uid: 1001,
@@ -326,25 +350,19 @@ mod tests {
     }
 
     #[test]
-    fn state_labels_match_the_state_column() {
-        for category in StateCategory::ALL {
-            if category != StateCategory::Other {
-                let label = category.label();
-                assert!(
-                    label
-                        .chars()
-                        .all(|c| c.is_ascii_uppercase() || c == '-' || c.is_ascii_digit())
-                );
-            }
+    fn state_labels_match_the_state_column_for_every_state() {
+        for code in 1..=12u8 {
+            let state = State::from_code(code);
+            assert_eq!(StateCategory::of(state).label(), state.label(), "{state:?}");
         }
-        assert_eq!(
-            StateCategory::of(State::Close).label(),
-            State::Close.label()
-        );
-        assert_eq!(
-            StateCategory::of(State::TimeWait).label(),
-            State::TimeWait.label()
-        );
+        assert_eq!(StateCategory::of(State::Unknown(99)), StateCategory::Other);
+    }
+
+    #[test]
+    fn state_indices_follow_the_display_order() {
+        for (i, category) in StateCategory::ALL.iter().enumerate() {
+            assert_eq!(category.index(), i, "{category:?}");
+        }
     }
 
     #[test]
@@ -377,14 +395,15 @@ mod tests {
             "192.0.2.",
             ":44321",
             "198.51.100.7",
-            ":443",
+            ":8443",
+            "chrome (9475)",
             "  chrome  ",
         ] {
             let mut filter = Filter::default();
             filter.set_search(text);
             assert!(filter.matches(&key), "{text:?} should match");
         }
-        for text in ["firefox", "1002", "10.0.0.1", ":8080"] {
+        for text in ["firefox", "1002", "10.0.0.1", ":8080", "chrome (1)"] {
             let mut filter = Filter::default();
             filter.set_search(text);
             assert!(!filter.matches(&key), "{text:?} should not match");
@@ -433,5 +452,43 @@ mod tests {
         assert!(!filter.matches(&tcp4("127.0.0.1:1")));
         filter.tcp = false;
         assert!(!filter.matches(&tcp4("192.0.2.1:1")));
+    }
+
+    fn named(name: &str) -> FilterKey {
+        let mut s = socket(Protocol::Tcp, IpFamily::V4, "192.0.2.1:1", State::Listen);
+        s.processes = Processes::Observed(vec![Process {
+            pid: 77,
+            name: name.into(),
+        }]);
+        FilterKey::from_socket(&s)
+    }
+
+    fn finds(key: &FilterKey, search: &str) -> bool {
+        let mut filter = Filter::default();
+        filter.set_search(search);
+        filter.matches(key)
+    }
+
+    #[test]
+    fn names_with_hidden_characters_are_found_by_plain_and_displayed_text() {
+        let key = named("cur\u{200B}l");
+        assert!(finds(&key, "curl"), "invisible character removed");
+        assert!(finds(&key, "cur\\u{200b}l"), "as displayed");
+        let key = named("a\\b");
+        assert!(finds(&key, "a\\b"));
+        assert!(finds(&key, "a\\\\b"), "as displayed");
+        let key = named("x,y");
+        assert!(finds(&key, "x,y"));
+        assert!(finds(&key, "x\\u{2c}y"), "as displayed");
+        let key = named("sshd ");
+        assert!(finds(&key, "sshd"));
+        assert!(finds(&key, "sshd\\u{20}"), "as displayed");
+    }
+
+    #[test]
+    fn upper_case_greek_search_matches_regardless_of_final_sigma() {
+        let key = named("ΟΔΥΣΣΕΑΣ");
+        assert!(finds(&key, "ΟΔΥΣ"));
+        assert!(finds(&key, "οδυσ"));
     }
 }

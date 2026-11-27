@@ -89,9 +89,11 @@ reused across snapshots so the username cache persists.
 
 - `FilterKey::from_socket` builds, once per snapshot on the collector thread, the
   values a filter looks at: protocol, IP version (socket family), state category,
-  loopback flag (including IPv4-mapped loopback) and one lower-cased search text with
-  process names and PIDs, user name and UID, and both addresses with ports. Raw kernel
-  values are used, so display escaping cannot hide a match.
+  loopback flag (including IPv4-mapped loopback) and one case-folded search text with
+  process names and PIDs, user name and UID, and both addresses with ports. Names are
+  included as reported by the system, as displayed (escaped), and with invisible
+  characters removed, and each process also as displayed `name (pid)`, so a search
+  finds a name however it is typed. Case folding is per character on both sides.
 - `Filter` holds the user's choices (default: nothing hidden); `Filter::matches` is a
   pure AND of all criteria with case-insensitive substring search.
 - The desktop application keeps the visible row indices for the current snapshot and
@@ -120,12 +122,14 @@ reused across snapshots so the username cache persists.
   into a "latest value" slot (a mutex holding the newest prepared snapshot; older
   ones are overwritten, never queued). It then requests a repaint. Dropping the
   worker stops the thread via a channel; a snapshot in progress is completed first.
-- **View** (`view.rs`): pure conversion from a snapshot to rows (stable order by
-  protocol, local and remote address, D39) and status text, plus the
+- **View** (`view.rs`): pure conversion from a snapshot to rows and filter keys (stable
+  order by protocol, local and remote address, D39) and status text, the cached
+  visible rows (`VisibleRows`), the "N of M connections shown" text, plus the
   monitoring-problem messages (start failure, collector stopped, no data or no
   update for more than 6 seconds). Unit-tested without a window.
-- **App** (`app.rs`): draws a virtualised table (cost scales with visible rows) and a
-  status line, and never performs I/O. It repaints when new data arrives, on user
+- **App** (`app.rs`): draws the filter bar, a virtualised table of the visible rows
+  (cost scales with visible rows; "No connections match the filters." when filters
+  hide everything) and a status line, and never performs I/O. It repaints when new data arrives, on user
   input, and at least once per second for "updated N s ago" and stall detection.
   Unknown values have hover explanations; truncated cells show their full text on
   hover.
@@ -142,8 +146,8 @@ reused across snapshots so the username cache persists.
 
 1. The collector thread takes a snapshot every 2 seconds (ADR-0004): sockets,
    owners and processes.
-2. It converts the snapshot to display rows and status text, and drops the raw
-   snapshot.
+2. It converts the snapshot to display rows, filter keys and status text, and drops
+   the raw snapshot.
 3. It publishes the prepared result into the latest-value slot and requests a
    repaint.
 4. The UI picks up the newest result at its next frame and draws it.
