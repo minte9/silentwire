@@ -47,8 +47,8 @@ Development scripts live in `scripts/` (`check.sh`, `compare-ss.sh`, `socket-loa
 
 - The socket owner UID comes directly from `/proc/net/*`. TIME_WAIT sockets have no
   owner (the kernel reports UID 0) and are marked unknown.
-- Usernames are resolved from `/etc/passwd` (ADR-0006, proposed). Failure yields an
-  explicit unknown username.
+- Usernames are resolved from `/etc/passwd` only (ADR-0006). If a UID is not listed
+  there, the numeric UID is displayed in place of the username.
 - A socket inode of 0 means the socket cannot be attributed to a process; it is never
   used as a lookup key (M2).
 
@@ -56,6 +56,8 @@ Development scripts live in `scripts/` (`check.sh`, `compare-ss.sh`, `socket-loa
 
 - Scans `/proc/<pid>/fd/` for `socket:[<inode>]` links to map inodes to PIDs.
 - Reads `/proc/<pid>/comm` for the process name.
+- A socket can be held by zero, one or several processes; the socket record carries
+  the list of all observable processes and is never duplicated.
 - Permission errors are expected and yield "unknown", never a failure of the snapshot.
 - Guards against PID reuse by checking the process start time (`/proc/<pid>/stat`)
   before and after reading.

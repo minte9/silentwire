@@ -99,7 +99,8 @@ mains power, because the reference machine is a general-purpose laptop.
 - **CPU usage:** `scripts/measure-process.sh <pid> <seconds>` reads
   `/proc/<pid>/stat` at start and end and reports average CPU as a percentage of
   one core, and peak resident memory (`VmHWM`) from `/proc/<pid>/status`.
-- **Repetition:** each measurement is run 3 times; the report states the worst run.
+- **Repetition:** each measurement is run 3 times; the report states the worst run, and
+  the worst run must meet the target.
 - **Results:** recorded in the milestone completion report with the commit hash.
 
 Tools introduced here (`silentwire-probe --bench`, the two scripts) are implemented in

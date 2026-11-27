@@ -1,9 +1,9 @@
 # M1 — Socket Collector: Implementation Plan
 
-**Status:** Proposed — awaiting Product Owner approval
+**Status:** Approved (2026-11-27)
 **Requirements:** FR-001 (sockets and owner parts), NFR-001 and NFR-002 (sockets only), NFR-006 (probe)
 **Architecture review:** findings from the M0 architecture review are incorporated (see the M0 completion report).
-**Branch:** `m1-collector` (created from `master` after M0 is merged)
+**Branch:** `m1-collector` (created from `master` after M0 was merged)
 
 ## 1. Scope
 
@@ -98,11 +98,9 @@ pub struct Socket {
 }
 
 pub enum Owner {
-    Known { uid: u32, username: Username },
+    Known { uid: u32, username: Option<String> },  // None: display the numeric UID
     Unknown,                         // e.g. TIME_WAIT sockets have no owner
 }
-
-pub enum Username { Known(String), Unknown }
 ```
 
 `Option`/`enum` types force every consumer (probe now, GUI later) to handle missing
@@ -240,7 +238,7 @@ Table-driven tests covering:
 - `/etc/passwd` parsing: normal entries, comments, blank lines, malformed lines
   (skipped), duplicate UIDs (first entry wins, as in `getent`), non-UTF-8 bytes
   (replaced, not panicking).
-- Username cache: unknown UID → `Username::Unknown`; the file is re-read only when its
+- Username cache: UID not in `/etc/passwd` → `username: None` (displayed as the UID); the file is re-read only when its
   modification time changes.
 
 ### Fixture tests (`tests/parse_fixtures.rs`)
@@ -319,7 +317,7 @@ id -u                          # expected: non-zero
    the reference machine (sockets not present in both probe runs are excluded as
    timing effects).
 5. UIDs match `ss -tunae` (via `compare-ss.sh`); usernames match `getent passwd` for
-   every UID present in `/etc/passwd`, and are explicitly unknown otherwise.
+   every UID present in `/etc/passwd`; other UIDs are displayed numerically.
 6. The probe runs as a normal user. Neither crate executes external commands
    (verified by review).
 7. Malformed input never causes a panic (verified by tests).
@@ -364,17 +362,13 @@ UI criteria in M3.
 - Only the current network namespace is visible (no container sockets).
 - TIME_WAIT sockets have no owner; their owner is shown as unknown.
 - The device a socket is bound to (shown by `ss` as `%lo`) is not available.
-- Usernames for accounts that exist only through NSS (systemd dynamic users,
-  LDAP/SSSD) are shown as unknown, with their UID (ADR-0006).
+- Accounts that exist only through NSS (systemd dynamic users, LDAP/SSSD) are
+  displayed by numeric UID (ADR-0006).
 - Address decoding uses the kernel's native byte order; tested on x86_64 only.
 - No process information until M2.
 
-## 12. Decisions Requiring Approval
+## 12. Decisions
 
-1. ADR-0006: username resolution from `/etc/passwd` (option A, recommended) or via
-   NSS with `nix` (option B, requires narrowing NFR-006).
-2. Installing `rustup`, the stable Rust toolchain and `cargo-deny`, using the commands
-   in section 6.
-3. Whether `rustup` may add `~/.cargo/bin` to `PATH` by editing `~/.profile` and
-   `~/.bashrc` (recommended: no; use `. "$HOME/.cargo/env"` when needed).
-4. Starting M1 on branch `m1-collector` after M0 is merged.
+All decisions required for M1 were taken on 2026-11-27 (`docs/DECISIONS.md` D15–D22):
+`/etc/passwd` username resolution with UID fallback, toolchain and `cargo-deny`
+installation without modifying shell startup files, approved NFRs, and the start of M1.

@@ -7,8 +7,9 @@
 
 ADR-0002 selects a pure-Rust GUI. The main UI element is a frequently refreshed table
 of potentially thousands of rows, plus filters and an explanation panel. The toolkit
-must run on Ubuntu 20.04 under X11 (the reference session). Whether Wayland sessions
-are in MVP scope is an open Product Owner question.
+must run on Ubuntu 20.04. The Product Owner's current session (GNOME on X11) is
+supported first; formal compatibility testing across session types (for example
+Wayland) is postponed.
 
 Candidates:
 
@@ -27,17 +28,19 @@ Use **egui** via **eframe**.
 
 ## Compatibility Validation (condition for final acceptance)
 
-Before any GUI feature work in M3, a time-boxed spike validates eframe on the
-reference machine (Ubuntu 20.04, GNOME on X11, kernel 5.4):
+A time-boxed, isolated technical spike validates eframe on the reference machine
+(Ubuntu 20.04, GNOME on X11, kernel 5.4). It is approved to run alongside M1, must not
+add GUI dependencies to `silentwire-core`, and must finish before GUI feature work in
+M3. Installing GUI system packages requires separate approval.
 
-1. Install the GUI build libraries (privileged `apt` operation, separate approval).
+1. Install the GUI build libraries only if the build requires them (privileged `apt`
+   operation, separate approval).
    The spike also determines whether `-dev` packages are needed at all, since eframe
    loads several display libraries at run time.
 2. Build a minimal eframe window containing a 5,000-row virtualised table with the
    pinned Rust toolchain (a toolchain update may be needed; separate approval) and
    eframe's default OpenGL (glow) renderer.
-3. Verify: the window opens under X11 (and under Wayland, if it is approved as in
-   scope); keyboard and mouse input work; text renders correctly; all shared libraries
+3. Verify: the window opens in the current GNOME on X11 session; keyboard and mouse input work; text renders correctly; all shared libraries
    actually loaded at run time — read from `/proc/<pid>/maps`, because `ldd` does not
    show libraries loaded with `dlopen` — are present on a stock Ubuntu 20.04 desktop;
    idle CPU is measurable with the NFR-003 method.
