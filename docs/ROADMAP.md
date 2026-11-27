@@ -1,0 +1,20 @@
+# SilentWire — Roadmap
+
+Each milestone must meet the Definition of Done in `docs/DEVELOPMENT.md` §1.
+Detailed milestone plans live in `docs/plans/`.
+
+| Milestone | Deliverable | Requirements | Prerequisites | Status |
+|---|---|---|---|---|
+| M0 — Foundations | ADRs, architecture, roadmap, development standards, reviewer agents, draft FR-002/FR-003, performance NFRs, license | — | — | In review |
+| M1 — Collector | `silentwire-core` socket collection (TCP/UDP, IPv4/IPv6, all states incl. LISTEN and TIME_WAIT, loopback) with owner UID and username; fixture tests; `silentwire-probe` CLI with `--bench`; check, comparison and load scripts | FR-001 (sockets, owner), NFR-001/002 (sockets only), NFR-006 | Rust toolchain and `cargo-deny` (approval); ADR-0006 approval | Not started |
+| M2 — Process attribution | Inode → PID/name for accessible processes; explicit unknown; PID-reuse guard | FR-001 (process), NFR-001/002 | M1; Product Owner clarification on sockets shared by several processes | Not started |
+| M3 — Desktop UI | Starts with the ADR-0003 compatibility spike. Then egui window, connection table, 2 s background refresh, responsiveness check. **Completes FR-001.** | FR-001, NFR-003/004/005/006 | GUI build libraries via `apt` (approval); possible Rust toolchain update (approval); Wayland scope decision; successful spike | Not started |
+| M4 — Filtering | Connection filters | FR-002 | FR-002 approval | Not started |
+| M5 — Detection | Rule engine with explanations | FR-003 | FR-003 approval | Not started |
+| M6 — Packaging | `.deb` package; install test on clean Ubuntu 20.04 | — | — | Not started |
+
+## Postponed (after MVP monitoring works)
+
+- Privileged read-only helper for full process attribution (ADR-0001).
+- Background mode, tray icon, notifications, autostart (D10).
+- Persistence / connection history (requires a new requirement).

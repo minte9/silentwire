@@ -48,6 +48,10 @@ Users have limited visibility into which applications communicate with external 
 - Machine learning.
 - Cloud services.
 - Windows and macOS support.
+- Reverse DNS lookups, GeoIP, and threat-intelligence lists (no network access in the MVP).
+- Background mode, tray icon, desktop notifications, and autostart (postponed until basic monitoring works).
+- Monitoring of other network namespaces (e.g. Docker containers).
+- Persistence of connection history.
 
 ## 8. Success Criteria
 
