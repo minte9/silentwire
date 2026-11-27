@@ -1,9 +1,10 @@
 //! The collector thread: takes snapshots off the UI thread and publishes the latest.
 //!
-//! The UI never waits for collection. The worker publishes each snapshot into a
-//! "latest value" slot (overwriting the previous one, so nothing accumulates if the UI
-//! is slow) and then calls a notification callback, which the application uses to
-//! request a repaint.
+//! The UI never waits for collection or conversion. The worker takes a snapshot,
+//! converts it to display rows ([`view::prepare`]), drops the raw snapshot, publishes
+//! the result into a "latest value" slot (overwriting the previous one, so nothing
+//! accumulates if the UI is slow) and then calls a notification callback, which the
+//! application uses to request a repaint.
 
 use std::io;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -12,6 +13,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use silentwire_core::{Collector, Snapshot};
+
+use crate::view::{self, Prepared};
 
 /// Something that produces snapshots; the real [`Collector`] or a test double.
 pub trait SnapshotSource: Send + 'static {
@@ -24,11 +27,11 @@ impl SnapshotSource for Collector {
     }
 }
 
-/// A published snapshot with a sequence number (1 for the first).
+/// A published, display-ready snapshot with a sequence number (1 for the first).
 #[derive(Debug, Clone)]
 pub struct Published {
     pub sequence: u64,
-    pub snapshot: Arc<Snapshot>,
+    pub prepared: Arc<Prepared>,
 }
 
 type Slot = Arc<Mutex<Option<Published>>>;
@@ -57,10 +60,10 @@ impl Worker {
                 let mut sequence = 0u64;
                 loop {
                     let started = Instant::now();
-                    let snapshot = Arc::new(source.snapshot());
+                    let prepared = Arc::new(view::prepare(&source.snapshot()));
                     sequence += 1;
                     *thread_slot.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(Published { sequence, snapshot });
+                        Some(Published { sequence, prepared });
                     notify();
                     let wait = interval.saturating_sub(started.elapsed());
                     // A stop message or a dropped sender ends the loop immediately.
@@ -154,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_repeat_at_the_interval_and_latest_wins() {
+    fn snapshots_repeat_and_only_the_latest_is_kept() {
         let calls = Arc::new(AtomicUsize::new(0));
         let worker = Worker::start(
             Counting(Arc::clone(&calls)),
@@ -162,11 +165,48 @@ mod tests {
             || {},
         )
         .unwrap();
-        assert!(wait_until(Duration::from_secs(5), || calls
-            .load(Ordering::SeqCst)
-            >= 5));
-        let latest = worker.latest().unwrap().sequence;
-        assert!(latest >= 5, "latest sequence {latest}");
+        // Nobody reads the slot meanwhile; it must hold the newest snapshot, not a queue.
+        assert!(wait_until(Duration::from_secs(5), || worker
+            .latest()
+            .is_some_and(|p| p.sequence >= 5)));
+    }
+
+    /// Records the start time of each snapshot and takes a fixed time to "collect".
+    struct Timed(Arc<Mutex<Vec<Instant>>>, Duration);
+
+    impl SnapshotSource for Timed {
+        fn snapshot(&mut self) -> Snapshot {
+            self.0.lock().unwrap().push(Instant::now());
+            std::thread::sleep(self.1);
+            Snapshot {
+                sockets: vec![],
+                sources: vec![],
+                process_scan: ProcessScan::default(),
+            }
+        }
+    }
+
+    #[test]
+    fn interval_is_measured_from_start_to_start() {
+        let interval = Duration::from_millis(100);
+        let collect_time = Duration::from_millis(40);
+        let starts = Arc::new(Mutex::new(Vec::new()));
+        let worker =
+            Worker::start(Timed(Arc::clone(&starts), collect_time), interval, || {}).unwrap();
+        assert!(wait_until(Duration::from_secs(10), || starts
+            .lock()
+            .unwrap()
+            .len()
+            >= 6));
+        drop(worker);
+        let starts = starts.lock().unwrap();
+        let mut gaps: Vec<Duration> = starts.windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.sort();
+        let median = gaps[gaps.len() / 2];
+        // Start-to-start: about 100 ms. End-to-start would give about 140 ms; no
+        // waiting at all would give about 40 ms.
+        assert!(gaps[0] >= Duration::from_millis(95), "gaps {gaps:?}");
+        assert!(median < Duration::from_millis(125), "gaps {gaps:?}");
     }
 
     #[test]

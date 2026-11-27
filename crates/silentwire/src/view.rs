@@ -1,14 +1,26 @@
 //! Presentation: converts a snapshot into display rows and status text.
 //!
-//! Pure functions without any GUI dependency, computed once per snapshot and
-//! unit-tested without a window. All untrusted text (usernames, process names, error
-//! messages) is escaped with the core's shared escaping functions.
+//! Pure functions without any GUI dependency. [`prepare`] runs on the collector
+//! thread, once per snapshot, so the UI thread only draws. Everything is unit-tested
+//! without a window. All untrusted text (usernames, process names, error messages) is
+//! escaped with the core's shared escaping function.
 
-use silentwire_core::text::{escape_field, escape_text};
-use silentwire_core::{Owner, Processes, Snapshot, Socket, SourceOutcome};
+use std::time::Duration;
+
+use silentwire_core::text::escape_text;
+use silentwire_core::{Owner, Process, Processes, Snapshot, Socket, SourceOutcome};
 
 /// Shown when a socket has no remote endpoint (listening or unconnected).
 pub const NO_REMOTE: &str = "—";
+
+/// Processes shown in a cell; the rest are summarised and listed on hover.
+pub const MAX_PROCESSES_SHOWN: usize = 3;
+
+/// Processes listed in the hover text of a cell.
+pub const MAX_PROCESSES_IN_HINT: usize = 20;
+
+/// A snapshot older than this (or no snapshot this long after start) is reported.
+pub const STALE_AFTER: Duration = Duration::from_secs(6);
 
 pub const HINT_USER_NO_NAME: &str =
     "This user ID has no entry in /etc/passwd, so only the number is shown.";
@@ -16,25 +28,21 @@ pub const HINT_USER_UNKNOWN: &str =
     "A closing connection kept by the kernel (TIME-WAIT or similar). It no longer has an owner.";
 pub const HINT_PROCESS_UNKNOWN: &str = "Held by a process of another user or by a protected process, \
      which cannot be read without elevated privileges, or the socket changed during the scan.";
-pub const HINT_PROCESS_NONE: &str =
-    "No process holds this socket: it is a closing connection kept by the kernel.";
+pub const HINT_PROCESS_NONE: &str = "No process holds this socket: it is handled by the kernel \
+     alone (a connection that is closing or still being established).";
 
-/// A table cell: text plus an optional explanation shown on hover.
+/// A table cell: text plus an optional explanation or full text shown on hover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cell {
     pub text: String,
-    pub hint: Option<&'static str>,
+    pub hint: Option<String>,
 }
 
 impl Cell {
-    fn plain(text: String) -> Cell {
-        Cell { text, hint: None }
-    }
-
-    fn explained(text: impl Into<String>, hint: &'static str) -> Cell {
+    fn with_hint(text: impl Into<String>, hint: impl Into<String>) -> Cell {
         Cell {
             text: text.into(),
-            hint: Some(hint),
+            hint: Some(hint.into()),
         }
     }
 }
@@ -53,9 +61,32 @@ pub struct Row {
 /// Status line content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
+    /// Counts and process scan summary.
     pub summary: String,
     /// Shown prominently; empty when the snapshot is complete.
     pub warnings: Vec<String>,
+}
+
+/// Everything the UI needs for one snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    pub rows: Vec<Row>,
+    pub status: Status,
+}
+
+/// Converts a snapshot for display (runs on the collector thread).
+pub fn prepare(snapshot: &Snapshot) -> Prepared {
+    Prepared {
+        rows: rows(snapshot),
+        status: status(snapshot),
+    }
+}
+
+/// Escapes a name for the GUI: control, invisible and direction-changing characters
+/// and backslashes are escaped (as everywhere), and commas too, so a name cannot fake
+/// an additional entry in a process list. Spaces stay readable.
+pub fn display_name(name: &str) -> String {
+    escape_text(name).replace(',', "\\u{2c}")
 }
 
 /// Builds the table rows in a stable order (protocol, local address, remote address,
@@ -85,35 +116,67 @@ pub fn user_cell(owner: &Owner) -> Cell {
         Owner::Known {
             uid,
             username: Some(name),
-        } => Cell::plain(format!("{} ({uid})", escape_field(name))),
+        } => {
+            let name = display_name(name);
+            Cell::with_hint(
+                format!("{name} ({uid})"),
+                format!("User: {name}\nUser ID: {uid}"),
+            )
+        }
         Owner::Known {
             uid,
             username: None,
-        } => Cell::explained(uid.to_string(), HINT_USER_NO_NAME),
-        Owner::Unknown => Cell::explained("unknown", HINT_USER_UNKNOWN),
+        } => Cell::with_hint(uid.to_string(), HINT_USER_NO_NAME),
+        Owner::Unknown => Cell::with_hint("unknown", HINT_USER_UNKNOWN),
     }
 }
 
-/// `name (pid)` for each observable process, `unknown`, or `none`.
+/// `name (pid)` for up to [`MAX_PROCESSES_SHOWN`] processes (the full list on hover),
+/// `unknown`, or `none`.
 pub fn process_cell(processes: &Processes) -> Cell {
     match processes {
-        Processes::Observed(list) => Cell::plain(
-            list.iter()
-                .map(|p| format!("{} ({})", escape_field(&p.name), p.pid))
-                .collect::<Vec<_>>()
-                .join(", "),
-        ),
-        Processes::Unobserved => Cell::explained("unknown", HINT_PROCESS_UNKNOWN),
-        Processes::NotAttributable => Cell::explained("none", HINT_PROCESS_NONE),
+        Processes::Observed(list) => {
+            let shown: Vec<String> = list
+                .iter()
+                .take(MAX_PROCESSES_SHOWN)
+                .map(|p| format!("{} ({})", display_name(&p.name), p.pid))
+                .collect();
+            let mut text = shown.join(", ");
+            if list.len() > MAX_PROCESSES_SHOWN {
+                text.push_str(&format!(" and {} more", list.len() - MAX_PROCESSES_SHOWN));
+            }
+            Cell::with_hint(text, process_hint(list))
+        }
+        Processes::Unobserved => Cell::with_hint("unknown", HINT_PROCESS_UNKNOWN),
+        Processes::NotAttributable => Cell::with_hint("none", HINT_PROCESS_NONE),
     }
+}
+
+/// One line per process ("PID 812: sshd"), so the PID is unambiguous even if a name
+/// imitates the "name (pid)" format.
+fn process_hint(list: &[Process]) -> String {
+    let mut lines: Vec<String> = list
+        .iter()
+        .take(MAX_PROCESSES_IN_HINT)
+        .map(|p| format!("PID {}: {}", p.pid, display_name(&p.name)))
+        .collect();
+    if list.len() > MAX_PROCESSES_IN_HINT {
+        lines.push(format!("and {} more", list.len() - MAX_PROCESSES_IN_HINT));
+    }
+    lines.join("\n")
 }
 
 /// Status line for a snapshot.
 pub fn status(snapshot: &Snapshot) -> Status {
     let scan = &snapshot.process_scan;
+    let count = snapshot.sockets.len();
     let mut summary = format!(
-        "{} connections · updated every 2 seconds · processes: {} of {} readable",
-        snapshot.sockets.len(),
+        "{count} {} · processes: {} of {} readable",
+        if count == 1 {
+            "connection"
+        } else {
+            "connections"
+        },
         scan.readable,
         scan.processes
     );
@@ -147,12 +210,51 @@ pub fn status(snapshot: &Snapshot) -> Status {
     Status { summary, warnings }
 }
 
+/// "updated N s ago".
+pub fn updated_text(age: Duration) -> String {
+    format!("updated {} s ago", age.as_secs())
+}
+
+/// A problem with monitoring itself, if any, in order of severity.
+///
+/// - `start_error`: the collector could not be started;
+/// - `running`: whether the collector thread is alive;
+/// - `since_start`: time since the application started;
+/// - `last_update_age`: age of the snapshot shown, `None` before the first one.
+pub fn monitoring_problem(
+    start_error: Option<&str>,
+    running: bool,
+    since_start: Duration,
+    last_update_age: Option<Duration>,
+) -> Option<String> {
+    if let Some(error) = start_error {
+        return Some(format!(
+            "Error: could not start monitoring: {}",
+            escape_text(error)
+        ));
+    }
+    if !running {
+        return Some(
+            "Error: monitoring stopped unexpectedly. The list below is no longer updated."
+                .to_string(),
+        );
+    }
+    match last_update_age {
+        None if since_start > STALE_AFTER => Some(format!(
+            "Warning: no data received yet after {} seconds.",
+            since_start.as_secs()
+        )),
+        Some(age) if age > STALE_AFTER => {
+            Some(format!("Warning: no update for {} seconds.", age.as_secs()))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use silentwire_core::{
-        IpFamily, Process, ProcessScan, Protocol, SourceFile, SourceStatus, State,
-    };
+    use silentwire_core::{IpFamily, ProcessScan, Protocol, SourceFile, SourceStatus, State};
 
     fn socket(protocol: Protocol, local: &str, remote: Option<&str>, inode: u64) -> Socket {
         Socket {
@@ -176,6 +278,17 @@ mod tests {
             sources: vec![],
             process_scan: ProcessScan::default(),
         }
+    }
+
+    fn procs(list: &[(u32, &str)]) -> Processes {
+        Processes::Observed(
+            list.iter()
+                .map(|&(pid, name)| Process {
+                    pid,
+                    name: name.into(),
+                })
+                .collect(),
+        )
     }
 
     #[test]
@@ -232,54 +345,61 @@ mod tests {
                 uid: 1000,
                 username: Some("alice".into())
             }),
-            Cell::plain("alice (1000)".into())
+            Cell::with_hint("alice (1000)", "User: alice\nUser ID: 1000")
         );
         assert_eq!(
             user_cell(&Owner::Known {
                 uid: 61234,
                 username: None
             }),
-            Cell::explained("61234", HINT_USER_NO_NAME)
+            Cell::with_hint("61234", HINT_USER_NO_NAME)
         );
         assert_eq!(
             user_cell(&Owner::Unknown),
-            Cell::explained("unknown", HINT_USER_UNKNOWN)
+            Cell::with_hint("unknown", HINT_USER_UNKNOWN)
         );
     }
 
     #[test]
     fn process_cell_variants() {
-        let two = Processes::Observed(vec![
-            Process {
-                pid: 200,
-                name: "server".into(),
-            },
-            Process {
-                pid: 201,
-                name: "server".into(),
-            },
-        ]);
         assert_eq!(
-            process_cell(&two),
-            Cell::plain("server (200), server (201)".into())
+            process_cell(&procs(&[(200, "server"), (201, "server")])),
+            Cell::with_hint(
+                "server (200), server (201)",
+                "PID 200: server\nPID 201: server"
+            )
         );
         assert_eq!(
             process_cell(&Processes::Unobserved),
-            Cell::explained("unknown", HINT_PROCESS_UNKNOWN)
+            Cell::with_hint("unknown", HINT_PROCESS_UNKNOWN)
         );
         assert_eq!(
             process_cell(&Processes::NotAttributable),
-            Cell::explained("none", HINT_PROCESS_NONE)
+            Cell::with_hint("none", HINT_PROCESS_NONE)
         );
     }
 
     #[test]
-    fn untrusted_names_are_escaped() {
-        let evil = Processes::Observed(vec![Process {
-            pid: 7,
-            name: "fire\u{202E}fox\u{1b}[2J".into(),
-        }]);
-        assert_eq!(process_cell(&evil).text, "fire\\u{202e}fox\\u{1b}[2J (7)");
+    fn long_process_lists_are_capped_with_full_list_on_hover() {
+        let many: Vec<(u32, &str)> = (1..=25).map(|pid| (pid, "w")).collect();
+        let cell = process_cell(&procs(&many));
+        assert_eq!(cell.text, "w (1), w (2), w (3) and 22 more");
+        let hint = cell.hint.unwrap();
+        assert_eq!(hint.lines().count(), MAX_PROCESSES_IN_HINT + 1);
+        assert!(hint.starts_with("PID 1: w\n"));
+        assert!(hint.ends_with("PID 20: w\nand 5 more"));
+    }
+
+    #[test]
+    fn names_keep_spaces_but_escape_controls_invisibles_and_commas() {
+        let cell = process_cell(&procs(&[(7, "Isolated Web Co")]));
+        assert_eq!(cell.text, "Isolated Web Co (7)");
+        let evil = process_cell(&procs(&[(7, "fire\u{202E}fox\u{1b}[2J")]));
+        assert_eq!(evil.text, "fire\\u{202e}fox\\u{1b}[2J (7)");
+        // A comma cannot fake a second list entry.
+        let fake = process_cell(&procs(&[(6666, "x (1), sshd")]));
+        assert_eq!(fake.text, "x (1)\\u{2c} sshd (6666)");
+        assert_eq!(fake.hint.unwrap(), "PID 6666: x (1)\\u{2c} sshd");
         let user = user_cell(&Owner::Known {
             uid: 1,
             username: Some("a\u{200B}b".into()),
@@ -300,10 +420,13 @@ mod tests {
         let s = status(&snap);
         assert_eq!(
             s.summary,
-            "1 connections · updated every 2 seconds · processes: 125 of 450 readable; \
+            "1 connection · processes: 125 of 450 readable; \
              connections of the other 325 (other users or protected processes) show \"unknown\""
         );
         assert!(s.warnings.is_empty());
+        snap.sockets
+            .push(socket(Protocol::Tcp, "10.0.0.1:2", None, 2));
+        assert!(status(&snap).summary.starts_with("2 connections · "));
     }
 
     #[test]
@@ -328,14 +451,52 @@ mod tests {
             },
         ];
         snap.process_scan.failure = Some("cannot list /proc".into());
-        let warnings = status(&snap).warnings;
         assert_eq!(
-            warnings,
+            status(&snap).warnings,
             vec![
                 "Warning: could not read /proc/net/tcp: read failed: x\\u{a}y. Its connections are missing.".to_string(),
                 "Warning: /proc/net/udp is too large; only its first 12 connections are shown.".to_string(),
                 "Warning: process scan incomplete: cannot list /proc. Some processes may show \"unknown\".".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn prepare_combines_rows_and_status() {
+        let snap = snapshot(vec![socket(Protocol::Tcp, "10.0.0.1:1", None, 1)]);
+        let prepared = prepare(&snap);
+        assert_eq!(prepared.rows, rows(&snap));
+        assert_eq!(prepared.status, status(&snap));
+    }
+
+    #[test]
+    fn updated_text_shows_whole_seconds() {
+        assert_eq!(updated_text(Duration::from_millis(1900)), "updated 1 s ago");
+    }
+
+    #[test]
+    fn monitoring_problems_in_order_of_severity() {
+        let s = Duration::from_secs;
+        assert_eq!(
+            monitoring_problem(Some("no threads"), false, s(1), None),
+            Some("Error: could not start monitoring: no threads".into())
+        );
+        assert_eq!(
+            monitoring_problem(None, false, s(100), Some(s(100))),
+            Some(
+                "Error: monitoring stopped unexpectedly. The list below is no longer updated."
+                    .into()
+            )
+        );
+        assert_eq!(monitoring_problem(None, true, s(1), None), None);
+        assert_eq!(
+            monitoring_problem(None, true, s(7), None),
+            Some("Warning: no data received yet after 7 seconds.".into())
+        );
+        assert_eq!(monitoring_problem(None, true, s(60), Some(s(6))), None);
+        assert_eq!(
+            monitoring_problem(None, true, s(60), Some(s(7))),
+            Some("Warning: no update for 7 seconds.".into())
         );
     }
 }

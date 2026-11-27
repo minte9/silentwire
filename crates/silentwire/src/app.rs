@@ -1,5 +1,9 @@
 //! The egui application: connection table and status line.
+//!
+//! The UI thread only draws. Collection and conversion to display rows happen on the
+//! collector thread (see [`crate::worker`]).
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -7,33 +11,33 @@ use egui_extras::{Column, TableBuilder};
 use silentwire_core::Collector;
 
 use crate::frame_stats::FrameStats;
-use crate::view::{self, Cell, Row, Status};
+use crate::view::{self, Cell, Prepared, Row};
 use crate::worker::Worker;
 
 /// Fixed refresh interval (D7).
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Without new data the UI wakes up this often to detect a stalled collector.
-const WATCHDOG: Duration = Duration::from_secs(5);
-
-/// A snapshot older than this is reported as stale.
-const STALE_AFTER: Duration = Duration::from_secs(6);
+/// The UI wakes up at least this often, to keep "updated N s ago" current and to
+/// detect a stalled or stopped collector promptly.
+const WATCHDOG: Duration = Duration::from_secs(1);
 
 const ROW_HEIGHT: f32 = 20.0;
 
-/// Rows and status for the snapshot currently shown, rebuilt only when a new
-/// snapshot arrives.
+/// The snapshot currently shown.
 struct Shown {
     sequence: u64,
     applied_at: Instant,
-    rows: Vec<Row>,
-    status: Status,
+    prepared: Arc<Prepared>,
 }
 
 pub struct SilentWireApp {
+    started: Instant,
     worker: Result<Worker, String>,
     shown: Option<Shown>,
     frame_stats: Option<FrameStats>,
+    /// Time since the last snapshot was applied, as of the previous frame (frame
+    /// statistics are reported by eframe one frame late).
+    previous_frame_since_applied: Option<Duration>,
 }
 
 impl SilentWireApp {
@@ -42,15 +46,18 @@ impl SilentWireApp {
         let worker = Worker::start(Collector::new(), REFRESH_INTERVAL, move || {
             ctx.request_repaint()
         })
-        .map_err(|e| format!("could not start monitoring: {e}"));
+        .map_err(|e| e.to_string());
         SilentWireApp {
+            started: Instant::now(),
             worker,
             shown: None,
             frame_stats: FrameStats::from_env(),
+            previous_frame_since_applied: None,
         }
     }
 
-    /// Picks up a newer snapshot from the worker, if any.
+    /// Takes over a newer prepared snapshot from the worker, if any (cheap: shares the
+    /// already converted rows).
     fn refresh(&mut self) {
         let Ok(worker) = &self.worker else { return };
         let Some(latest) = worker.latest() else {
@@ -66,32 +73,24 @@ impl SilentWireApp {
         self.shown = Some(Shown {
             sequence: latest.sequence,
             applied_at: Instant::now(),
-            rows: view::rows(&latest.snapshot),
-            status: view::status(&latest.snapshot),
+            prepared: latest.prepared,
         });
-        if let Some(stats) = &mut self.frame_stats
-            && stats.refresh_applied()
+        if let Some(report) = self
+            .frame_stats
+            .as_mut()
+            .and_then(FrameStats::refresh_applied)
         {
-            eprintln!("{}", stats.summary());
+            eprintln!("{report}");
         }
     }
 
-    /// Problems with monitoring itself, shown above the regular warnings.
     fn monitoring_problem(&self) -> Option<String> {
-        match &self.worker {
-            Err(message) => Some(format!("Error: {message}")),
-            Ok(worker) if !worker.is_running() => Some(
-                "Error: monitoring stopped unexpectedly. The list below is no longer updated."
-                    .to_string(),
-            ),
-            Ok(_) => match &self.shown {
-                Some(shown) if shown.applied_at.elapsed() > STALE_AFTER => Some(format!(
-                    "Warning: no update for {} seconds.",
-                    shown.applied_at.elapsed().as_secs()
-                )),
-                _ => None,
-            },
-        }
+        view::monitoring_problem(
+            self.worker.as_ref().err().map(String::as_str),
+            self.worker.as_ref().is_ok_and(Worker::is_running),
+            self.started.elapsed(),
+            self.shown.as_ref().map(|s| s.applied_at.elapsed()),
+        )
     }
 }
 
@@ -99,10 +98,15 @@ fn warning_text(ui: &egui::Ui, text: &str) -> egui::RichText {
     egui::RichText::new(text).color(ui.visuals().warn_fg_color)
 }
 
+/// A single-line label that is shortened with an ellipsis if the column is narrow.
+fn short_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Label::new(text).truncate())
+}
+
 fn cell(ui: &mut egui::Ui, cell: &Cell) {
-    let response = ui.add(egui::Label::new(cell.text.as_str()).truncate());
-    if let Some(hint) = cell.hint {
-        response.on_hover_text(hint);
+    let response = short_label(ui, &cell.text);
+    if let Some(hint) = &cell.hint {
+        response.on_hover_text(hint.as_str());
     }
 }
 
@@ -110,8 +114,8 @@ fn table(ui: &mut egui::Ui, rows: &[Row]) {
     TableBuilder::new(ui)
         .striped(true)
         .resizable(true)
-        .column(Column::exact(70.0))
-        .column(Column::exact(95.0))
+        .column(Column::exact(70.0).clip(true))
+        .column(Column::exact(95.0).clip(true))
         .column(Column::initial(230.0).at_least(80.0).clip(true))
         .column(Column::initial(230.0).at_least(80.0).clip(true))
         .column(Column::initial(200.0).at_least(60.0).clip(true))
@@ -136,16 +140,16 @@ fn table(ui: &mut egui::Ui, rows: &[Row]) {
                     return;
                 };
                 table_row.col(|ui| {
-                    ui.label(row.protocol);
+                    short_label(ui, row.protocol);
                 });
                 table_row.col(|ui| {
-                    ui.label(row.state.as_str());
+                    short_label(ui, &row.state);
                 });
                 table_row.col(|ui| {
-                    ui.add(egui::Label::new(row.local.as_str()).truncate());
+                    short_label(ui, &row.local);
                 });
                 table_row.col(|ui| {
-                    ui.add(egui::Label::new(row.remote.as_str()).truncate());
+                    short_label(ui, &row.remote);
                 });
                 table_row.col(|ui| cell(ui, &row.user));
                 table_row.col(|ui| cell(ui, &row.process));
@@ -154,8 +158,15 @@ fn table(ui: &mut egui::Ui, rows: &[Row]) {
 }
 
 impl eframe::App for SilentWireApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let frame_start = Instant::now();
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // eframe reports the CPU time (UI and rendering) of the previous frame.
+        if let (Some(stats), Some(cpu)) = (&mut self.frame_stats, frame.info().cpu_usage) {
+            stats.record(
+                Duration::from_secs_f32(cpu.max(0.0)),
+                self.previous_frame_since_applied,
+            );
+        }
+
         self.refresh();
         let problem = self.monitoring_problem();
 
@@ -166,10 +177,14 @@ impl eframe::App for SilentWireApp {
             }
             match &self.shown {
                 Some(shown) => {
-                    for warning in &shown.status.warnings {
+                    for warning in &shown.prepared.status.warnings {
                         ui.label(warning_text(ui, warning));
                     }
-                    ui.label(shown.status.summary.as_str());
+                    ui.label(format!(
+                        "{} · {}",
+                        shown.prepared.status.summary,
+                        view::updated_text(shown.applied_at.elapsed())
+                    ));
                 }
                 None if problem.is_none() => {
                     ui.label("Collecting connections…");
@@ -181,23 +196,19 @@ impl eframe::App for SilentWireApp {
 
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(shown) = &self.shown {
-                table(ui, &shown.rows);
+                table(ui, &shown.prepared.rows);
             }
         });
 
-        // Wake up periodically even without new data, so a stalled collector becomes
-        // visible. New snapshots wake the UI immediately via the worker.
+        // New snapshots wake the UI immediately via the worker; this keeps the status
+        // line current and makes a stalled collector visible within about a second.
         ui.ctx().request_repaint_after(WATCHDOG);
-
-        if let Some(stats) = &mut self.frame_stats {
-            let since = self.shown.as_ref().map(|s| s.applied_at.elapsed());
-            stats.record(frame_start.elapsed(), since);
-        }
+        self.previous_frame_since_applied = self.shown.as_ref().map(|s| s.applied_at.elapsed());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(stats) = &self.frame_stats {
-            eprintln!("{}", stats.summary());
+            eprintln!("{} (incomplete block at exit)", stats.summary());
         }
     }
 }
