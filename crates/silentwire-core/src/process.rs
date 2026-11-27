@@ -1,0 +1,512 @@
+//! Process attribution: which observable processes hold which sockets.
+//!
+//! For every process directory `/proc/<pid>`, the entries of `fd/` are symbolic links
+//! whose text is `socket:[<inode>]` for sockets. Reading the link text (`readlink`)
+//! neither opens nor follows the link. The kernel only allows this for the user's own,
+//! non-protected processes; other processes are counted as inaccessible.
+//!
+//! PID reuse is guarded by reading the process start time before and after its file
+//! descriptors; if it changed, the results for that PID are discarded.
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::model::{Process, ProcessScan};
+
+/// Upper bound for small `/proc` files (`stat`, `comm`).
+const MAX_SMALL_FILE_BYTES: u64 = 4096;
+
+/// Maximum number of threads used to scan processes in parallel. The scan is
+/// dominated by one `readlink` system call per open descriptor of every readable
+/// process (several thousand on a typical desktop).
+const MAX_SCAN_THREADS: usize = 4;
+
+/// `ESRCH`: the process no longer exists.
+const ESRCH: i32 = 3;
+
+/// The file-system operations the scanner needs. A trait so that tests can simulate
+/// permission errors, exiting processes and PID reuse.
+pub(crate) trait ProcFs {
+    /// Names of the entries of a directory.
+    fn read_dir_names(&self, path: &Path) -> io::Result<Vec<OsString>>;
+    /// Text of a symbolic link, without following it.
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
+    /// Contents of a small text file, bounded in size.
+    fn read_small(&self, path: &Path) -> io::Result<String>;
+}
+
+/// The real file system.
+pub(crate) struct RealFs;
+
+impl ProcFs for RealFs {
+    fn read_dir_names(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        Ok(fs::read_dir(path)?
+            .filter_map(|entry| entry.ok().map(|e| e.file_name()))
+            .collect())
+    }
+
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        fs::read_link(path)
+    }
+
+    fn read_small(&self, path: &Path) -> io::Result<String> {
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(MAX_SMALL_FILE_BYTES)
+            .read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+/// Result of a process scan.
+#[derive(Debug, Default)]
+pub(crate) struct Attribution {
+    /// Socket inode → processes holding it, sorted by PID, without duplicates.
+    pub by_inode: HashMap<u64, Vec<Process>>,
+    pub scan: ProcessScan,
+}
+
+/// What happened when reading one process.
+#[derive(Debug, PartialEq, Eq)]
+enum PidOutcome {
+    Read { inodes: Vec<u64>, name: String },
+    Inaccessible,
+    Vanished,
+}
+
+/// Scans all processes under `proc_root` and records which of the `wanted` socket
+/// inodes each one holds. Up to [`MAX_SCAN_THREADS`] threads take processes from a
+/// shared queue, so a few processes with many descriptors do not stall one thread
+/// while others idle. The result does not depend on the division of work.
+pub(crate) fn scan(
+    fs: &(impl ProcFs + Sync),
+    proc_root: &Path,
+    wanted: &HashSet<u64>,
+) -> Attribution {
+    let Ok(entries) = fs.read_dir_names(proc_root) else {
+        return Attribution::default();
+    };
+    let pids: Vec<(u32, OsString)> = entries
+        .into_iter()
+        .filter_map(|entry| Some((entry.to_str().and_then(parse_pid)?, entry)))
+        .collect();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(MAX_SCAN_THREADS);
+    let next = AtomicUsize::new(0);
+
+    let parts: Vec<Attribution> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads.min(pids.len()).max(1))
+            .map(|_| scope.spawn(|| scan_queue(fs, proc_root, wanted, &pids, &next)))
+            .collect();
+        // Workers do not panic (no panicking code paths); a failed join yields an
+        // empty part rather than aborting the snapshot.
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+
+    let mut out = Attribution::default();
+    for part in parts {
+        out.scan.processes += part.scan.processes;
+        out.scan.readable += part.scan.readable;
+        out.scan.inaccessible += part.scan.inaccessible;
+        out.scan.vanished += part.scan.vanished;
+        for (inode, processes) in part.by_inode {
+            out.by_inode.entry(inode).or_default().extend(processes);
+        }
+    }
+    for processes in out.by_inode.values_mut() {
+        processes.sort_by_key(|p| p.pid);
+        processes.dedup_by_key(|p| p.pid);
+    }
+    out
+}
+
+/// Takes processes from the shared queue until it is empty.
+fn scan_queue(
+    fs: &impl ProcFs,
+    proc_root: &Path,
+    wanted: &HashSet<u64>,
+    pids: &[(u32, OsString)],
+    next: &AtomicUsize,
+) -> Attribution {
+    let mut out = Attribution::default();
+    while let Some((pid, entry)) = pids.get(next.fetch_add(1, Ordering::Relaxed)) {
+        let pid = *pid;
+        out.scan.processes += 1;
+        match scan_pid(fs, &proc_root.join(entry), wanted) {
+            PidOutcome::Read { inodes, name } => {
+                out.scan.readable += 1;
+                for inode in inodes {
+                    out.by_inode.entry(inode).or_default().push(Process {
+                        pid,
+                        name: name.clone(),
+                    });
+                }
+            }
+            PidOutcome::Inaccessible => out.scan.inaccessible += 1,
+            PidOutcome::Vanished => out.scan.vanished += 1,
+        }
+    }
+    out
+}
+
+fn scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> PidOutcome {
+    match try_scan_pid(fs, dir, wanted) {
+        Ok(outcome) => outcome,
+        Err(err) if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(ESRCH) => {
+            PidOutcome::Vanished
+        }
+        Err(_) => PidOutcome::Inaccessible,
+    }
+}
+
+fn try_scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> io::Result<PidOutcome> {
+    // List descriptors first: for other users' processes this fails immediately with
+    // a permission error, without the cost of reading `stat`.
+    let fd_dir = dir.join("fd");
+    let fds = fs.read_dir_names(&fd_dir)?;
+    // Everything used below (link targets, name) is read between the two start-time
+    // reads, so it belongs to the process identified by `started`. Descriptor numbers
+    // listed before that are only candidates; a missing one is skipped.
+    let Some(started) = start_time(fs, dir)? else {
+        return Ok(PidOutcome::Vanished);
+    };
+    let mut inodes = Vec::new();
+    for fd in fds {
+        // A descriptor closed during the scan simply disappears.
+        let Ok(target) = fs.read_link(&fd_dir.join(fd)) else {
+            continue;
+        };
+        if let Some(inode) = target.to_str().and_then(parse_socket_link)
+            && wanted.contains(&inode)
+        {
+            inodes.push(inode);
+        }
+    }
+    let name = if inodes.is_empty() {
+        String::new()
+    } else {
+        let comm = fs.read_small(&dir.join("comm"))?;
+        comm.strip_suffix('\n').unwrap_or(&comm).to_string()
+    };
+    // If the start time changed, the PID now belongs to a different process.
+    if start_time(fs, dir)? != Some(started) {
+        return Ok(PidOutcome::Vanished);
+    }
+    Ok(PidOutcome::Read { inodes, name })
+}
+
+fn start_time(fs: &impl ProcFs, dir: &Path) -> io::Result<Option<u64>> {
+    Ok(parse_start_time(&fs.read_small(&dir.join("stat"))?))
+}
+
+/// Parses a `/proc` directory name as a PID (decimal digits only).
+fn parse_pid(name: &str) -> Option<u32> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    name.parse().ok()
+}
+
+/// Extracts the start time (field 22) from `/proc/<pid>/stat`.
+///
+/// Field 2 is the process name in parentheses and may itself contain spaces and `)`,
+/// so fields are counted after the **last** `)`: field 3 is the first one there.
+fn parse_start_time(stat: &str) -> Option<u64> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    let field = rest.split_whitespace().nth(22 - 3)?;
+    if !field.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    field.parse().ok()
+}
+
+/// Parses descriptor link text of the form `socket:[<inode>]`.
+fn parse_socket_link(target: &str) -> Option<u64> {
+    let digits = target.strip_prefix("socket:[")?.strip_suffix(']')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|&inode| inode != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[test]
+    fn parses_socket_links_only() {
+        assert_eq!(parse_socket_link("socket:[12345]"), Some(12345));
+        for other in [
+            "pipe:[12345]",
+            "anon_inode:[eventfd]",
+            "/dev/null",
+            "socket:[]",
+            "socket:[0]",
+            "socket:[+5]",
+            "socket:[12a]",
+            "socket:[12345",
+            "socket:[18446744073709551616]",
+        ] {
+            assert_eq!(parse_socket_link(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn parses_start_time_after_the_last_parenthesis() {
+        let fields_after_comm =
+            |start: &str| format!("S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 {start} 20 21");
+        assert_eq!(
+            parse_start_time(&format!("42 (bash) {}", fields_after_comm("777"))),
+            Some(777)
+        );
+        // A name containing spaces and ") " must not shift the fields.
+        assert_eq!(
+            parse_start_time(&format!("42 (evil) 1 2 (x) {}", fields_after_comm("888"))),
+            Some(888)
+        );
+        assert_eq!(parse_start_time("42 (short) S 1 2"), None);
+        assert_eq!(parse_start_time("no parenthesis"), None);
+        assert_eq!(
+            parse_start_time(&format!("42 (x) {}", fields_after_comm("-1"))),
+            None
+        );
+    }
+
+    #[test]
+    fn parses_pids() {
+        assert_eq!(parse_pid("1"), Some(1));
+        assert_eq!(parse_pid("4194304"), Some(4_194_304));
+        for other in ["self", "", "+1", "1a", "99999999999"] {
+            assert_eq!(parse_pid(other), None, "{other}");
+        }
+    }
+
+    /// Simulated `/proc`: files, directories, links and injected errors. The `stat`
+    /// file of a PID can return a sequence of values to simulate PID reuse.
+    #[derive(Default)]
+    struct FakeFs {
+        dirs: HashMap<PathBuf, Vec<OsString>>,
+        links: HashMap<PathBuf, PathBuf>,
+        files: HashMap<PathBuf, Mutex<Vec<String>>>,
+        errors: HashMap<PathBuf, io::ErrorKind>,
+    }
+
+    fn stat(start: u64) -> String {
+        format!("1 (x) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 {start} 20\n")
+    }
+
+    impl FakeFs {
+        fn process(&mut self, pid: u32, name: &str, links: &[&str]) {
+            let dir = PathBuf::from(format!("/proc/{pid}"));
+            self.dirs
+                .entry(PathBuf::from("/proc"))
+                .or_default()
+                .push(OsString::from(pid.to_string()));
+            self.files
+                .insert(dir.join("stat"), Mutex::new(vec![stat(100)]));
+            self.files
+                .insert(dir.join("comm"), Mutex::new(vec![format!("{name}\n")]));
+            let fd_dir = dir.join("fd");
+            let mut names = Vec::new();
+            for (fd, target) in links.iter().enumerate() {
+                names.push(OsString::from(fd.to_string()));
+                self.links
+                    .insert(fd_dir.join(fd.to_string()), PathBuf::from(target));
+            }
+            self.dirs.insert(fd_dir, names);
+        }
+
+        fn fail(&mut self, path: &str, kind: io::ErrorKind) {
+            self.errors.insert(PathBuf::from(path), kind);
+        }
+
+        fn check(&self, path: &Path) -> io::Result<()> {
+            match self.errors.get(path) {
+                Some(kind) => Err(io::Error::from(*kind)),
+                None => Ok(()),
+            }
+        }
+    }
+
+    impl ProcFs for FakeFs {
+        fn read_dir_names(&self, path: &Path) -> io::Result<Vec<OsString>> {
+            self.check(path)?;
+            self.dirs
+                .get(path)
+                .cloned()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        }
+        fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+            self.check(path)?;
+            self.links
+                .get(path)
+                .cloned()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        }
+        fn read_small(&self, path: &Path) -> io::Result<String> {
+            self.check(path)?;
+            let cell = self
+                .files
+                .get(path)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            let mut values = cell.lock().unwrap();
+            // Return values in order; the last one repeats.
+            Ok(if values.len() > 1 {
+                values.remove(0)
+            } else {
+                values.first().cloned().unwrap_or_default()
+            })
+        }
+    }
+
+    fn wanted(inodes: &[u64]) -> HashSet<u64> {
+        inodes.iter().copied().collect()
+    }
+
+    fn proc(pid: u32, name: &str) -> Process {
+        Process {
+            pid,
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn attributes_shared_and_single_sockets_sorted_without_duplicates() {
+        let mut fs = FakeFs::default();
+        fs.process(201, "server", &["socket:[10]", "socket:[10]", "pipe:[5]"]);
+        fs.process(200, "server", &["socket:[10]", "/dev/null"]);
+        fs.process(300, "py thon", &["socket:[20]", "socket:[99]"]);
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10, 20]));
+
+        assert_eq!(
+            result.by_inode.get(&10),
+            Some(&vec![proc(200, "server"), proc(201, "server")])
+        );
+        assert_eq!(result.by_inode.get(&20), Some(&vec![proc(300, "py thon")]));
+        assert_eq!(
+            result.by_inode.get(&99),
+            None,
+            "inodes not wanted are ignored"
+        );
+        assert_eq!(
+            result.scan,
+            ProcessScan {
+                processes: 3,
+                readable: 3,
+                inaccessible: 0,
+                vanished: 0
+            }
+        );
+    }
+
+    #[test]
+    fn permission_denied_is_inaccessible() {
+        let mut fs = FakeFs::default();
+        fs.process(1, "systemd", &["socket:[10]"]);
+        fs.fail("/proc/1/fd", io::ErrorKind::PermissionDenied);
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        assert!(result.by_inode.is_empty());
+        assert_eq!(result.scan.inaccessible, 1);
+    }
+
+    #[test]
+    fn exited_process_is_vanished() {
+        let mut fs = FakeFs::default();
+        fs.process(7, "gone", &["socket:[10]"]);
+        fs.fail("/proc/7/fd", io::ErrorKind::NotFound);
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        assert!(result.by_inode.is_empty());
+        assert_eq!(result.scan.vanished, 1);
+    }
+
+    #[test]
+    fn pid_reused_during_scan_is_discarded() {
+        let mut fs = FakeFs::default();
+        fs.process(7, "new", &["socket:[10]"]);
+        // Start time differs between the first and second read.
+        fs.files.insert(
+            PathBuf::from("/proc/7/stat"),
+            Mutex::new(vec![stat(100), stat(200)]),
+        );
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        assert!(result.by_inode.is_empty());
+        assert_eq!(result.scan.vanished, 1);
+        assert_eq!(result.scan.readable, 0);
+    }
+
+    #[test]
+    fn descriptor_closed_during_scan_is_skipped() {
+        let mut fs = FakeFs::default();
+        fs.process(8, "app", &["socket:[10]", "socket:[20]"]);
+        fs.fail("/proc/8/fd/0", io::ErrorKind::NotFound);
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10, 20]));
+        assert_eq!(result.by_inode.get(&10), None);
+        assert_eq!(result.by_inode.get(&20), Some(&vec![proc(8, "app")]));
+        assert_eq!(result.scan.readable, 1);
+    }
+
+    #[test]
+    fn non_pid_entries_and_unreadable_root_are_ignored() {
+        let mut fs = FakeFs::default();
+        fs.dirs.insert(
+            PathBuf::from("/proc"),
+            vec![OsString::from("self"), OsString::from("net")],
+        );
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[1]));
+        assert_eq!(result.scan.processes, 0);
+
+        let empty = FakeFs::default();
+        let result = scan(&empty, Path::new("/proc"), &wanted(&[1]));
+        assert_eq!(result.scan, ProcessScan::default());
+    }
+
+    #[test]
+    fn name_without_trailing_newline_and_non_utf8_safe() {
+        let mut fs = FakeFs::default();
+        fs.process(9, "x", &["socket:[10]"]);
+        fs.files.insert(
+            PathBuf::from("/proc/9/comm"),
+            Mutex::new(vec!["caf\u{FFFD}".to_string()]),
+        );
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        assert_eq!(
+            result.by_inode.get(&10),
+            Some(&vec![proc(9, "caf\u{FFFD}")])
+        );
+    }
+
+    #[test]
+    fn many_processes_are_split_across_threads_with_identical_result() {
+        let mut fs = FakeFs::default();
+        for pid in 1..=50u32 {
+            // Every process holds the shared socket 1 and its own socket 1000 + pid.
+            fs.process(
+                pid,
+                "p",
+                &["socket:[1]", &format!("socket:[{}]", 1000 + pid)],
+            );
+        }
+        let wanted: HashSet<u64> = (1..=1050).collect();
+        let result = scan(&fs, Path::new("/proc"), &wanted);
+        let shared = result.by_inode.get(&1).unwrap();
+        assert_eq!(shared.len(), 50);
+        assert!(
+            shared.windows(2).all(|w| w[0].pid < w[1].pid),
+            "sorted by PID"
+        );
+        for pid in 1..=50u64 {
+            assert_eq!(result.by_inode.get(&(1000 + pid)).unwrap().len(), 1);
+        }
+        assert_eq!(result.scan.processes, 50);
+        assert_eq!(result.scan.readable, 50);
+    }
+}

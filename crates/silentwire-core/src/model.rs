@@ -160,6 +160,45 @@ pub struct Socket {
     /// Kernel socket inode; `None` when the kernel reports 0, meaning the socket
     /// cannot be attributed to a process.
     pub inode: Option<u64>,
+    /// Processes holding this socket, as far as they are observable.
+    pub processes: Processes,
+}
+
+/// A process holding a socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    /// Process ID.
+    pub pid: u32,
+    /// Process name from `/proc/<pid>/comm` (at most 15 bytes, chosen by the process
+    /// itself). Untrusted: display layers must escape it.
+    pub name: String,
+}
+
+/// Which processes hold a socket (FR-001: zero, one or multiple; never duplicated).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Processes {
+    /// The socket has no inode (timewait minisockets, request and orphaned sockets),
+    /// so no process can hold it.
+    NotAttributable,
+    /// No observable process holds the socket: its processes belong to other users or
+    /// are protected, or it was closed or passed on during the scan. Display as unknown.
+    Unobserved,
+    /// One or more observable processes hold the socket, sorted by PID, no duplicates.
+    Observed(Vec<Process>),
+}
+
+/// Statistics of the process scan, so consumers can explain unknown processes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProcessScan {
+    /// Process directories found in `/proc`.
+    pub processes: usize,
+    /// Processes whose open sockets were read.
+    pub readable: usize,
+    /// Processes whose file descriptors could not be read (other users, protected
+    /// processes).
+    pub inaccessible: usize,
+    /// Processes that exited, or whose PID was reused, during the scan.
+    pub vanished: usize,
 }
 
 /// A kernel socket table read by the collector.
@@ -253,6 +292,8 @@ pub struct Snapshot {
     pub sockets: Vec<Socket>,
     /// One entry per source table, in [`SourceFile::ALL`] order.
     pub sources: Vec<SourceStatus>,
+    /// Statistics of the process scan.
+    pub process_scan: ProcessScan,
 }
 
 impl Snapshot {

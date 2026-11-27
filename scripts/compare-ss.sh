@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# FR-001 validation: compares silentwire-probe output with `ss -tunae`.
+# FR-001 validation: compares silentwire-probe output with `ss -tunaep` (unprivileged).
 #
 # Usage: scripts/compare-ss.sh [ROUNDS]   (default 3)
 #
 # Each round takes four listings in this order: probe (P1), ss (S1), probe (P2),
 # ss (S2). All listings are normalised to
 #
-#     protocol state local remote owner-uid inode
+#     protocol state local remote owner-uid inode processes
 #
 # and two checks are made, each against the listing taken between its two samples:
 #
@@ -24,7 +24,11 @@
 #     FIN-WAIT-2), whose owner is unknown;
 #   - `ino:0` becomes `-` (no inode);
 #   - for SYN-RECV request sockets the owner is not compared (`-` on both sides):
-#     /proc/net reports the listener's UID while ss (netlink) reports none.
+#     /proc/net reports the listener's UID while ss (netlink) reports none;
+#   - processes: `users:(("name",pid=N,fd=M),...)` becomes `name/pid,...`, one entry
+#     per PID, sorted by PID, with spaces, commas and backslashes escaped as the probe
+#     does; no `users:` means `unknown` (inode present) or `-` (no inode). Both tools
+#     run unprivileged and see the same processes.
 #
 # Finally, usernames printed by the probe are checked against /etc/passwd and
 # compared with `getent passwd` for information. Note: `getent` uses the system's
@@ -54,11 +58,43 @@ trap 'rm -rf "$work"' EXIT
 
 normalise_probe() {
     awk '$1 == "PROTO" || $1 ~ /^#/ { next }
-         { owner = ($2 == "SYN-RECV") ? "-" : $5; print $1, $2, $3, $4, owner, $7 }' | sort
+         { owner = ($2 == "SYN-RECV") ? "-" : $5; print $1, $2, $3, $4, owner, $7, $8 }' | sort
 }
 
 normalise_ss() {
     awk 'NR == 1 { next }
+    function esc(s,   i, c, out) {
+        out = ""
+        for (i = 1; i <= length(s); i++) {
+            c = substr(s, i, 1)
+            if (c == " ") out = out "\\u{20}"
+            else if (c == ",") out = out "\\u{2c}"
+            else if (c == "\\") out = out "\\\\"
+            else out = out c
+        }
+        return out
+    }
+    function processes(line, ino,   u, item, q, name, pid, n, i, j, seen, names, pids, t, out) {
+        if (!match(line, /users:\(\(.*\)\)/)) return (ino == "-") ? "-" : "unknown"
+        u = substr(line, RSTART, RLENGTH)
+        n = 0
+        while (match(u, /\("[^"]*",pid=[0-9]+/)) {
+            item = substr(u, RSTART + 2, RLENGTH - 2)
+            u = substr(u, RSTART + RLENGTH)
+            q = index(item, "\",pid=")
+            name = substr(item, 1, q - 1); pid = substr(item, q + 6) + 0
+            if (pid in seen) continue
+            seen[pid] = 1; n++; names[n] = name; pids[n] = pid
+        }
+        for (i = 2; i <= n; i++)
+            for (j = i; j > 1 && pids[j - 1] > pids[j]; j--) {
+                t = pids[j]; pids[j] = pids[j - 1]; pids[j - 1] = t
+                t = names[j]; names[j] = names[j - 1]; names[j - 1] = t
+            }
+        out = ""
+        for (i = 1; i <= n; i++) out = out (i > 1 ? "," : "") esc(names[i]) "/" pids[i]
+        return out
+    }
     function strip_iface(a,   i) {
         i = index(a, "%")
         if (i == 0) return a
@@ -76,16 +112,16 @@ normalise_ss() {
         }
         if (uid == "") uid = (index($0, "timer:(timewait") > 0) ? "unknown" : "0"
         if ($2 == "SYN-RECV") uid = "-"
-        print $1, $2, local, peer, uid, ino
+        print $1, $2, local, peer, uid, ino, processes($0, ino)
     }' | sort
 }
 
 failed=0
 for round in $(seq 1 "$rounds"); do
     "$probe" > "$work/p1.raw"
-    ss -tunae | normalise_ss > "$work/s1"
+    ss -tunaep | normalise_ss > "$work/s1"
     "$probe" > "$work/p2.raw"
-    ss -tunae | normalise_ss > "$work/s2"
+    ss -tunaep | normalise_ss > "$work/s2"
     normalise_probe < "$work/p1.raw" > "$work/p1"
     normalise_probe < "$work/p2.raw" > "$work/p2"
 

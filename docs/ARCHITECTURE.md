@@ -70,7 +70,16 @@ reused across snapshots so the username cache persists.
   the list of all observable processes and is never duplicated.
 - Permission errors are expected and yield "unknown", never a failure of the snapshot.
 - Guards against PID reuse by checking the process start time (`/proc/<pid>/stat`)
-  before and after reading.
+  before and after reading links and name; the descriptor list is read first so that
+  inaccessible processes fail cheaply.
+- Each socket carries `Processes`: `NotAttributable` (no inode), `Unobserved` (shown
+  as unknown) or `Observed` (PID and name, sorted by PID). The snapshot reports scan
+  statistics (`ProcessScan`: found, readable, inaccessible, vanished).
+- The scan costs one `readlink` per open descriptor of every readable process (about
+  4,000–5,500 on the reference desktop). Up to 4 threads take processes from a shared
+  queue (standard library only); beyond 4 threads no further gain was measured.
+- Socket tables are read from `<proc_root>/net`; `Collector::with_paths` takes the
+  `/proc` root so the whole pipeline can be tested against a fixture tree.
 
 ### 2.4 Detection (`silentwire-core::detect`)
 

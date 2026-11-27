@@ -209,7 +209,23 @@ observe without privileges (informational only; never a pass criterion).
 - Process names are the 15-byte kernel `comm`, which may be truncated or chosen by the
   process to look like another program.
 
-## 12. Decisions
+## 12. Implementation Notes and Deviations
+
+- `Collector::with_paths` now takes the `/proc` root (tables under `<root>/net`)
+  instead of the `/proc/net` directory; fixtures moved to `tests/fixtures/proc/`.
+- The scanner reads `/proc` through a small `ProcFs` trait so that permission errors,
+  exiting processes and PID reuse are unit-tested with a simulated file system.
+- The descriptor list is read before the first start-time read, so the ~320
+  inaccessible processes fail without reading `stat`. All data used is still read
+  between the two start-time reads.
+- Performance: the scan is dominated by one `readlink` per open descriptor of every
+  readable process. It runs on up to 4 threads with a shared work queue
+  (`std::thread::scope`); single-threaded it took about 30 ms at 1,000 added
+  sockets, with 4 threads about 20 ms. More threads gave no further gain (kernel-side
+  serialisation is the likely cause).
+- `compare-ss.sh` now uses `ss -tunaep` and compares process sets per socket.
+
+## 13. Decisions
 
 Plan approved on 2026-11-27 (`docs/DECISIONS.md` D28): process fields are PID and
 `comm` name only. The optional `sudo ss -tunap` comparison was not approved and is
