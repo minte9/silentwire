@@ -507,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn non_pid_entries_and_unreadable_root_are_ignored() {
+    fn non_pid_entries_are_ignored() {
         let mut fs = FakeFs::default();
         fs.dirs.insert(
             PathBuf::from("/proc"),

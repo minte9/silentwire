@@ -151,7 +151,7 @@ for round in $(seq 1 "$rounds"); do
         sed 's/^/    /' "$work/missing_in_probe" | cat -v
     fi
     if [ "$a" -ne 0 ] || [ "$b" -ne 0 ]; then failed=1; fi
-    grep '^# source' "$work/p1.raw" | sed 's/^/  /'
+    grep -E '^# (source|processes)' "$work/p1.raw" | sed 's/^/  /' | cat -v
 done
 
 echo "usernames (probe vs /etc/passwd, getent for information):"

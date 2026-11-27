@@ -194,8 +194,8 @@ pub struct ProcessScan {
     pub processes: usize,
     /// Processes whose open sockets were read.
     pub readable: usize,
-    /// Processes whose file descriptors could not be read (other users, protected
-    /// processes).
+    /// Processes whose file descriptors or process information could not be read or
+    /// parsed (mostly other users' and protected processes).
     pub inaccessible: usize,
     /// Processes that exited, or whose PID was reused, during the scan.
     pub vanished: usize,
@@ -352,6 +352,24 @@ mod tests {
         assert_eq!(State::from_code(0), State::Unknown(0));
         assert_eq!(State::from_code(13), State::Unknown(13));
         assert_eq!(State::from_code(255).label(), "UNKNOWN(255)");
+    }
+
+    #[test]
+    fn process_scan_failure_alone_makes_snapshot_incomplete() {
+        let mut snapshot = Snapshot {
+            sockets: vec![],
+            sources: vec![SourceStatus {
+                file: SourceFile::Tcp,
+                outcome: SourceOutcome::Read {
+                    sockets: 0,
+                    parse_errors: 0,
+                },
+            }],
+            process_scan: ProcessScan::default(),
+        };
+        assert!(!snapshot.has_failures());
+        snapshot.process_scan.failure = Some("cannot list /proc".into());
+        assert!(snapshot.has_failures());
     }
 
     #[test]

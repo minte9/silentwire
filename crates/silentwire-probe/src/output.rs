@@ -343,4 +343,21 @@ mod tests {
         assert_eq!(processes_field(&Processes::Unobserved), "unknown");
         assert_eq!(processes_field(&Processes::NotAttributable), "-");
     }
+
+    #[test]
+    fn process_scan_failure_is_rendered_escaped() {
+        let snapshot = Snapshot {
+            sockets: vec![],
+            sources: vec![],
+            process_scan: ProcessScan {
+                failure: Some("x\ny".into()),
+                ..ProcessScan::default()
+            },
+        };
+        assert_eq!(
+            render_sources(&snapshot),
+            "# processes: 0 found, 0 readable, 0 inaccessible, 0 vanished\n\
+             # processes: FAILED: x\\u{a}y\n"
+        );
+    }
 }
