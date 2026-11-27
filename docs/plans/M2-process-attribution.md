@@ -1,6 +1,6 @@
 # M2 — Process Attribution: Implementation Plan
 
-**Status:** Approved (2026-11-27)
+**Status:** Approved (2026-11-27); implemented and accepted (2026-11-27)
 **Requirements:** FR-001 (process name and PID; zero, one or multiple processes per
 socket; missing information explicitly unknown), NFR-001, NFR-002 (now including
 process attribution), NFR-006
@@ -267,3 +267,9 @@ observe without privileges (informational only; never a pass criterion).
 Plan approved on 2026-11-27 (`docs/DECISIONS.md` D28): process fields are PID and
 `comm` name only. The optional `sudo ss -tunap` comparison was not approved and is
 skipped; no privileged command is run.
+
+After implementation (D29–D34, delegated by the Product Owner to Claude Code's
+recommendation): the parallel scan is kept; NFR-001 target unchanged with the
+descriptor count recorded per measurement; FR-001 validation uses unprivileged
+`ss -tunap` as pass criterion; FR-001 known limitations extended; inode-reuse risk
+documented only (revisit in M5); M2 accepted and merged.

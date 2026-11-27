@@ -77,7 +77,7 @@ reused across snapshots so the username cache persists.
   statistics (`ProcessScan`: found, readable, inaccessible, vanished).
 - The scan costs one `readlink` per open descriptor of every readable process (about
   4,400–5,500 on the reference desktop). Up to 4 threads take processes from a shared
-  queue (standard library only; pending Product Owner decision, see the M2 plan §12).
+  queue (standard library only; accepted, D29). It halves latency at unchanged CPU cost.
   An unreadable `/proc` or a failed worker is reported in `ProcessScan::failure`.
 - Socket tables are read from `<proc_root>/net`; `Collector::with_paths` takes the
   `/proc` root so the whole pipeline can be tested against a fixture tree.
