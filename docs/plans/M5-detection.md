@@ -1,0 +1,183 @@
+# M5 — Suspicious Activity Detection: Implementation Plan
+
+**Status:** Proposed — awaiting Product Owner approval
+**Requirements:** FR-003 (approved, D48), including the "flagged only" filter
+(extends FR-002); NFR-003 to NFR-006 re-verified (scope: decision B)
+**Branch:** `m5-detection` (from `master` after M4)
+
+## 1. Scope
+
+### In scope
+
+- Collect the executable path of every observable process (`/proc/<pid>/exe`),
+  including whether the file was deleted.
+- The five rules DET-001 to DET-005 exactly as defined in FR-003.
+- Findings attached to the affected connections: rule ID, severity, explanation with
+  the concrete values.
+- In the window:
+  - a new first column, FLAG, showing "Warning" or "Info" as coloured text;
+  - hovering the flag lists every finding of that connection;
+  - a "Flagged only" checkbox in the filter bar;
+  - the status line counts flagged connections.
+
+### Out of scope
+
+- Blocking, terminating or changing anything (never, per FR-003).
+- Notifications, history of findings, persistence (D10; no requirement).
+- Configurable rules, thresholds or port lists (fixed values in FR-003).
+- External data: reputation lists, DNS, GeoIP (D8).
+
+## 2. What the User Will See
+
+```
+│ [ ] Flagged only   [x] TCP [x] UDP ...   Search: [        ]   [ Clear filters ] │
+│ FLAG     PROTOCOL STATE  LOCAL ADDRESS      REMOTE ADDRESS       USER    PROCESS │
+│ Warning  tcp      ESTAB  192.0.2.10:41234   203.0.113.5:4444     alice   x (1234)│
+│ Info     tcp      LISTEN 0.0.0.0:8080       —                    alice   srv (77)│
+│          tcp      ESTAB  192.0.2.10:44321   198.51.100.7:443     alice   chrome (9475) │
+│ 358 of 358 connections shown · 3 flagged for review · processes: … · updated 1 s ago │
+```
+
+Hovering "Warning" shows, for example:
+
+> **DET-001 (Warning):** Process `x` (PID 1234) runs from `/tmp/x`. Programs in
+> temporary directories are a common sign of downloaded or dropped code.
+> **DET-004 (Info):** Process `x` is connected to 203.0.113.5 on port 4444, which is
+> not a commonly used service port.
+
+The FLAG cell shows the most severe finding; all findings appear on hover. The wording
+is "flagged for review", never "malicious" or "safe".
+
+## 3. Design (explained for a backend engineer)
+
+Detection is a pure function over a complete snapshot, like a batch job of rules over
+one table, run on the collector thread after process attribution:
+
+```
+read tables → attribute processes (+ executable path) → detect → prepare rows/keys → publish
+```
+
+### Data model (core)
+
+```rust
+pub struct Process { pub pid: u32, pub name: String, pub exe: Executable }
+
+pub enum Executable {
+    Unknown,                          // not readable (or not collected)
+    Path { path: String, deleted: bool },
+}
+
+pub enum Severity { Info, Warning }
+
+pub struct Finding {
+    pub rule: Rule,                   // DET-001 … DET-005
+    pub severity: Severity,
+    pub explanation: String,          // contains raw values; escaped when displayed
+}
+
+pub struct Socket { /* … unchanged … */ pub findings: Vec<Finding> }
+```
+
+- **Executable path:** `readlink /proc/<pid>/exe`, read between the two start-time
+  reads like the other process data (PID-reuse guard, M2). The kernel appends
+  ` (deleted)` when the file no longer exists; that suffix sets `deleted: true`.
+  Programs running only from memory (`/memfd:… (deleted)`) are deleted as well.
+  Unreadable → `Unknown`; the process itself still counts as readable.
+- **Rules** (`silentwire-core/src/detect.rs`): one small pure function per rule, plus
+  `detect(&mut Snapshot)`, which fills `Socket::findings`.
+  - DET-001/002 look at each observed process of a socket.
+  - DET-003 looks at the socket alone.
+  - DET-004 looks at the socket's remote address. A pure `is_public(IpAddr)` function
+    implements FR-003's list of non-public ranges.
+  - DET-005 first counts distinct remote IPs per PID over established sockets, then
+    flags those sockets.
+- **Explanations** are built in the core with raw values. The window escapes them with
+  the shared `text` functions, like every other untrusted string.
+- **Filter:** `FilterKey` gets a `flagged` flag and `Filter` gets `flagged_only`
+  (default off). The status line gets "N flagged for review".
+
+### Cost
+
+The rules are linear in sockets plus processes (one hash map for DET-005).
+Reading the executable path adds one `readlink` per readable process (about 120 here),
+against the roughly 5,000 descriptor `readlink`s per snapshot today, so about +2%.
+
+## 4. Dependencies
+
+None.
+
+## 5. Testing Strategy
+
+- **Rule unit tests** (pure, table-driven):
+  - DET-001: paths in, below and outside the three directories, and look-alikes such as
+    `/tmpfoo/x` or `/var/tmpx` (must not match).
+  - DET-002: normal path, ` (deleted)` path, memfd path; a path containing "(deleted)"
+    elsewhere must not count.
+  - DET-003: TCP LISTEN on `0.0.0.0`, `::`, `127.0.0.1` and a specific address; UDP on
+    `0.0.0.0` (not flagged).
+  - DET-004: every non-public range (both ends of each range), IPv4-mapped forms,
+    public addresses with listed and unlisted ports, non-established states.
+  - DET-005: 50 distinct addresses (not flagged) and 51 (flagged); duplicates counted
+    once; only established connections count.
+- **Unknown process:** rules needing process data never flag `Unobserved` or
+  `NotAttributable` sockets, nor processes with an `Unknown` executable.
+- **Explanations:** exact texts; escaping in the view.
+- **Live tests:**
+  - DET-001: the test copies `/bin/sleep` into a private directory under `/tmp`, starts
+    it with an inherited listening socket, and expects the finding.
+  - DET-002: the same, then the copy is deleted while it runs, and the test expects
+    "deleted".
+  
+  Both use the existing private temporary-directory helper and the child-process
+  guard.
+- **View and filter:** FLAG text and severity order, hover text, "flagged only" filter,
+  "N flagged" count.
+
+## 6. Manual Validation
+
+1. Start SilentWire. On this machine today, DET-003 should flag about 15 TCP listeners
+   (Docker, xrdp, MySQL, …). DET-004 should flag none of the Docker or LAN connections
+   that would have triggered it before the "public only" change.
+2. Run the DET-001 and DET-002 demonstrations from the live tests by hand and see the
+   findings in the window.
+3. Check the hover texts and the "Flagged only" filter, and take a screenshot.
+
+## 7. Acceptance Criteria
+
+1. Every FR-003 acceptance criterion and rule definition is met and tested.
+2. A connection with an unknown process is never flagged by DET-001, DET-002 or
+   DET-005.
+3. "Flagged only" works with all other filters (AND).
+4. NFR re-verification as chosen in decision B.
+5. All mandatory checks pass; Definition of Done met.
+
+## 8. Security Considerations
+
+- Read-only: `readlink` on `/proc/<pid>/exe` (never opened or executed); no hashing, no
+  file access beyond `/proc`.
+- Paths and names in explanations are attacker-controlled. They are escaped for
+  display, and a crafted path cannot change which rule fires: matching works on the
+  path string itself, with exact directory prefixes.
+- Evasion is possible and documented. A program can run from a normal directory,
+  connect to common ports, or stay under 50 addresses. The rules are hints, not a
+  security guarantee. Wording stays neutral.
+- No new dependencies, no network access (NFR-006).
+
+## 9. Known Limitations (expected)
+
+- Rules are simple heuristics. Absence of a flag does not mean a connection is safe.
+- DET-001, DET-002 and DET-005 cover only observable processes (your own,
+  non-protected ones).
+- DET-003 does not know firewall rules; a flagged listener may still be blocked.
+- DET-004's port list and DET-005's threshold are fixed.
+- Findings are not stored; a short-lived connection's flag disappears with it.
+
+## 10. Decisions Requiring Approval
+
+1. Approve this plan and the start of M5.
+2. **Decision B — performance re-verification** (M4 skipped it, D46):
+   - **B1. Full** (3 runs each, about 60 minutes).
+   - **B2. Quick (recommended)**: 1 run each of NFR-003, NFR-004, NFR-005 and NFR-006,
+     about 20 minutes. It detects regressions against the M3 results, but does not
+     meet the approved worst-of-3 rule, so the deviation is recorded.
+   - **B3. Skip**, as in M4.

@@ -10,7 +10,7 @@ Detailed milestone plans live in `docs/plans/`.
 | M2 — Process attribution | Inode → PID/name for accessible processes; explicit unknown; PID-reuse guard | FR-001 (process), NFR-001/002/006 | M1 (done); plan approved | Done (accepted 2026-11-27) |
 | M3 — Desktop UI | Starts with the ADR-0003 compatibility spike. Then egui window, connection table, 2 s background refresh, responsiveness check. **Completes FR-001.** | FR-001, NFR-003/004/005/006 | ADR-0003 spike (done); plan approved | Done (accepted 2026-11-27) |
 | M4 — Filtering | Connection filters | FR-002 | FR-002 approved (D44); plan approved (D45) | Done (accepted 2026-11-27, NFR re-measurement skipped, D46) |
-| M5 — Detection | Rule engine with explanations | FR-003 | FR-003 approval | Not started |
+| M5 — Detection | Rule engine with explanations | FR-003 | FR-003 approved (D48); plan approval (`docs/plans/M5-detection.md`) | Planning |
 | M6 — Packaging | `.deb` package; install test on clean Ubuntu 20.04 | — | — | Not started |
 
 ## Postponed (after MVP monitoring works)
