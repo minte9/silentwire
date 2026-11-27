@@ -4,7 +4,7 @@
 
 **Priority:** Must have
 
-**Status:** Approved (2026-11-27, with owning UID and username clarification; scope, shared-socket and username clarifications 2026-11-27; known limitations extended after M1 and M2, validation updated after M2, 2026-11-27)
+**Status:** Approved (2026-11-27, with owning UID and username clarification; scope, shared-socket and username clarifications 2026-11-27; known limitations extended after M1, M2 and M3, validation updated after M2, 2026-11-27)
 
 ### User Story
 
@@ -79,6 +79,12 @@ The listed processes are the observable holders of a socket, not necessarily all
 Process information reflects the moment of the scan; a socket passed to another process, or a process that starts a different program, after the scan is shown correctly only at the next refresh.
 
 Sockets are matched to processes by kernel inode number, which the kernel does not guarantee to be unique. In rare cases a connection could be attributed to an observable process that holds a different socket (for example a Unix socket) with the same number. `ss` has the same limitation.
+
+The desktop application is tested in GNOME on X11 only. It has no screen-reader (accessibility) support in the MVP, and monitoring stops when the window is closed.
+
+X11 does not isolate applications of a session: other applications can read the window contents, and with a remote display (for example `ssh -X`) the window contents are transmitted over the network.
+
+The system's OpenGL driver (Mesa) looks up the current user through the system name service to locate its cache directory. On machines whose name service contacts a directory server from within the application (for example `libnss-ldap`), this could cause network traffic that SilentWire itself does not initiate (ADR-0006 note, D40).
 
 Usernames are resolved from `/etc/passwd` only (ADR-0006). Accounts not defined there (for example systemd dynamic users or directory-service users) are shown by numeric UID.
 

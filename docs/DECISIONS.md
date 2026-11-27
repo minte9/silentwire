@@ -46,3 +46,5 @@ Decisions taken by the Product Owner. Architectural decisions are elaborated in
 | D39 | 2026-11-27 | Stable row order by protocol, local address, remote address (presentation only). Delegated to Claude Code. | M3 plan §2 |
 | D40 | 2026-11-27 | Mesa NSS user lookup documented as a known limitation; reconsidered in M6. Delegated to Claude Code. | M3 plan §5 |
 | D41 | 2026-11-27 | Resource targets revised by the Product Owner: CPU with visible window ≤ 10% of one logical CPU (goal ≤ 5%); background monitoring, future, ≤ 5% (goal ≤ 2%); peak memory ≤ 150 MB (goal ≤ 100 MB); refresh 2 s; UI responsiveness: longest frame ≤ 100 ms (goal ≤ 50 ms), the former 33 ms 95th-percentile limit is dropped. Optimization goals do not decide acceptance. | REQUIREMENTS.md (NFR-003, NFR-004, NFR-005, NFR-007) |
+| D42 | 2026-11-27 | M3 accepted and merged into `master` locally; no push. Delegated to Claude Code. | ROADMAP.md |
+| D43 | 2026-11-27 | FR-001 known limitations extended after M3 (GNOME/X11 only, no accessibility, monitoring stops when the window closes, X11 window exposure, Mesa NSS lookup). Delegated to Claude Code. | FR-001 |

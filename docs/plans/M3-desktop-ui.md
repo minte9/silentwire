@@ -1,6 +1,6 @@
 # M3 — Desktop UI: Implementation Plan
 
-**Status:** Approved (2026-11-27; decisions delegated to Claude Code's recommendations, D35–D40)
+**Status:** Approved (2026-11-27; decisions delegated to Claude Code's recommendations, D35–D40); implemented and accepted (2026-11-27, D42)
 **Requirements:** FR-001 (display, 2-second automatic refresh, responsive UI, runs
 without root) — **M3 completes FR-001**; NFR-003, NFR-004, NFR-005, NFR-006
 **Branch:** `m3-desktop-ui` (from `master` after M2)
