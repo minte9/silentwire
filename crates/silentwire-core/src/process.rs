@@ -12,10 +12,11 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::model::{Process, ProcessScan};
+use crate::model::{Executable, Process, ProcessScan};
 
 /// Upper bound for small `/proc` files (`stat`, `comm`).
 const MAX_SMALL_FILE_BYTES: u64 = 4096;
@@ -73,7 +74,11 @@ pub(crate) struct Attribution {
 /// What happened when reading one process.
 #[derive(Debug, PartialEq, Eq)]
 enum PidOutcome {
-    Read { inodes: Vec<u64>, name: String },
+    Read {
+        inodes: Vec<u64>,
+        name: String,
+        exe: Executable,
+    },
     Inaccessible,
     Vanished,
 }
@@ -162,12 +167,13 @@ fn scan_queue(
         let pid = *pid;
         out.scan.processes += 1;
         match scan_pid(fs, &proc_root.join(entry), wanted) {
-            PidOutcome::Read { inodes, name } => {
+            PidOutcome::Read { inodes, name, exe } => {
                 out.scan.readable += 1;
                 for inode in inodes {
                     out.by_inode.entry(inode).or_default().push(Process {
                         pid,
                         name: name.clone(),
+                        exe: exe.clone(),
                     });
                 }
             }
@@ -214,17 +220,38 @@ fn try_scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> io::Resu
             inodes.push(inode);
         }
     }
-    let name = if inodes.is_empty() {
-        String::new()
+    let (name, exe) = if inodes.is_empty() {
+        (String::new(), Executable::Unknown)
     } else {
         let comm = fs.read_small(&dir.join("comm"))?;
-        comm.strip_suffix('\n').unwrap_or(&comm).to_string()
+        // The executable link is optional information: an unreadable link (e.g. a
+        // protected process) leaves it unknown and does not affect attribution.
+        let exe = fs
+            .read_link(&dir.join("exe"))
+            .map(|target| parse_exe_link(target.as_os_str().as_bytes()))
+            .unwrap_or(Executable::Unknown);
+        (comm.strip_suffix('\n').unwrap_or(&comm).to_string(), exe)
     };
     // If the start time changed, the PID now belongs to a different process.
     if start_time(fs, dir)? != started {
         return Ok(PidOutcome::Vanished);
     }
-    Ok(PidOutcome::Read { inodes, name })
+    Ok(PidOutcome::Read { inodes, name, exe })
+}
+
+/// Interprets the target of `/proc/<pid>/exe`, as raw bytes. The kernel appends
+/// ` (deleted)` when the file no longer exists (also for programs running from memory,
+/// e.g. `/memfd:x`). Bytes that are not valid UTF-8 are replaced, never dropped, so an
+/// unusual file name cannot hide the path from the rules.
+fn parse_exe_link(target: &[u8]) -> Executable {
+    let (path, deleted) = match target.strip_suffix(b" (deleted)") {
+        Some(path) => (path, true),
+        None => (target, false),
+    };
+    Executable::Path {
+        path: String::from_utf8_lossy(path).into(),
+        deleted,
+    }
 }
 
 /// Start time of the process; an unparseable `stat` is an error (counted as
@@ -427,6 +454,7 @@ mod tests {
         Process {
             pid,
             name: name.to_string(),
+            exe: crate::model::Executable::Unknown,
         }
     }
 
@@ -548,6 +576,9 @@ mod tests {
         for i in positions("comm") {
             assert!(inside(i), "comm read outside the guard: {log:?}");
         }
+        let exe_reads = positions("exe");
+        assert_eq!(exe_reads.len(), 1, "exe link read once: {log:?}");
+        assert!(inside(exe_reads[0]), "exe read outside the guard: {log:?}");
         let links: Vec<usize> = log
             .iter()
             .enumerate()
@@ -646,5 +677,77 @@ mod tests {
         }
         assert_eq!(result.scan.processes, 50);
         assert_eq!(result.scan.readable, 50);
+    }
+
+    #[test]
+    fn exe_link_parsing() {
+        let path = |p: &str, deleted| Executable::Path {
+            path: p.into(),
+            deleted,
+        };
+        assert_eq!(parse_exe_link(b"/usr/bin/x"), path("/usr/bin/x", false));
+        assert_eq!(
+            parse_exe_link(b"/usr/bin/x (deleted)"),
+            path("/usr/bin/x", true)
+        );
+        assert_eq!(
+            parse_exe_link(b"/memfd:p (deleted)"),
+            path("/memfd:p", true)
+        );
+        assert_eq!(
+            parse_exe_link(b"/a (deleted)/b"),
+            path("/a (deleted)/b", false)
+        );
+        assert_eq!(
+            parse_exe_link(b"/x (deleted) (deleted)"),
+            path("/x (deleted)", true)
+        );
+        // Invalid UTF-8 is replaced, the path is kept (DET-001 still sees /tmp/).
+        assert_eq!(parse_exe_link(b"/tmp/\xff"), path("/tmp/\u{FFFD}", false));
+    }
+
+    #[test]
+    fn exe_link_is_collected_and_unreadable_link_keeps_attribution() {
+        let mut fs = FakeFs::default();
+        fs.process(5, "app", &["socket:[10]"]);
+        fs.links.insert(
+            PathBuf::from("/proc/5/exe"),
+            PathBuf::from("/tmp/app (deleted)"),
+        );
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        let process = &result.by_inode[&10][0];
+        assert_eq!(
+            process.exe,
+            Executable::Path {
+                path: "/tmp/app".into(),
+                deleted: true
+            }
+        );
+
+        let mut fs = FakeFs::default();
+        fs.process(6, "app", &["socket:[10]"]);
+        fs.fail("/proc/6/exe", io::ErrorKind::PermissionDenied);
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        assert_eq!(result.scan.readable, 1, "attribution unaffected");
+        assert_eq!(result.by_inode[&10][0].exe, Executable::Unknown);
+    }
+
+    #[test]
+    fn non_utf8_exe_link_keeps_the_path() {
+        use std::os::unix::ffi::OsStringExt;
+        let mut fs = FakeFs::default();
+        fs.process(5, "app", &["socket:[10]"]);
+        fs.links.insert(
+            PathBuf::from("/proc/5/exe"),
+            PathBuf::from(OsString::from_vec(b"/tmp/a\x80".to_vec())),
+        );
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        assert_eq!(
+            result.by_inode[&10][0].exe,
+            Executable::Path {
+                path: "/tmp/a\u{FFFD}".into(),
+                deleted: false
+            }
+        );
     }
 }

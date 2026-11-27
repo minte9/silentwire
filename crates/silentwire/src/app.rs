@@ -15,6 +15,7 @@ use silentwire_core::filter::{Filter, StateCategory};
 use crate::frame_stats::FrameStats;
 use crate::view::{self, Cell, Prepared, Row};
 use crate::worker::Worker;
+use silentwire_core::Severity;
 
 /// Fixed refresh interval (D7).
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -106,6 +107,8 @@ impl SilentWireApp {
     /// The filter bar (FR-002). Changes take effect in the same frame.
     fn filter_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.filter.flagged_only, "Flagged only");
+            ui.separator();
             ui.checkbox(&mut self.filter.tcp, "TCP");
             ui.checkbox(&mut self.filter.udp, "UDP");
             ui.separator();
@@ -199,10 +202,32 @@ fn cell(ui: &mut egui::Ui, cell: &Cell) {
     }
 }
 
+/// The FLAG cell: coloured severity text with all findings on hover (FR-003).
+fn flag(ui: &mut egui::Ui, row: &Row) {
+    let Some(severity) = row.severity else { return };
+    let color = match severity {
+        Severity::Warning => ui.visuals().warn_fg_color,
+        Severity::Info => ui.visuals().hyperlink_color,
+    };
+    let response = ui.add(
+        egui::Label::new(
+            egui::RichText::new(row.flag.text.as_str())
+                .color(color)
+                .strong(),
+        )
+        .truncate()
+        .show_tooltip_when_elided(false),
+    );
+    if let Some(hint) = &row.flag.hint {
+        response.on_hover_text(hint.as_str());
+    }
+}
+
 fn table(ui: &mut egui::Ui, rows: &[Row], visible: &[usize]) {
     TableBuilder::new(ui)
         .striped(true)
         .resizable(true)
+        .column(Column::exact(70.0).clip(true))
         .column(Column::exact(70.0).clip(true))
         .column(Column::exact(95.0).clip(true))
         .column(Column::initial(230.0).at_least(80.0).clip(true))
@@ -211,6 +236,7 @@ fn table(ui: &mut egui::Ui, rows: &[Row], visible: &[usize]) {
         .column(Column::remainder().at_least(80.0).clip(true))
         .header(ROW_HEIGHT + 4.0, |mut header| {
             for title in [
+                "FLAG",
                 "PROTOCOL",
                 "STATE",
                 "LOCAL ADDRESS",
@@ -228,6 +254,7 @@ fn table(ui: &mut egui::Ui, rows: &[Row], visible: &[usize]) {
                 let Some(row) = visible.get(table_row.index()).and_then(|&i| rows.get(i)) else {
                     return;
                 };
+                table_row.col(|ui| flag(ui, row));
                 table_row.col(|ui| {
                     short_label(ui, row.protocol);
                 });
@@ -277,8 +304,9 @@ impl eframe::App for SilentWireApp {
                         ui.label(warning_text(ui, warning));
                     }
                     ui.label(format!(
-                        "{} · {} · {}",
+                        "{} · {} · {} · {}",
                         view::counts_text(self.visible.indices().len(), shown.prepared.rows.len()),
+                        view::flagged_text(shown.prepared.status.flagged),
                         shown.prepared.status.summary,
                         view::updated_text(shown.applied_at.elapsed())
                     ));

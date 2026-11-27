@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use silentwire_core::filter::{Filter, FilterKey, StateCategory};
 use silentwire_core::text::{display_name, escape_text};
-use silentwire_core::{Owner, Process, Processes, Snapshot, Socket, SourceOutcome};
+use silentwire_core::{
+    Finding, Owner, Process, Processes, Severity, Snapshot, Socket, SourceOutcome,
+};
 
 /// Shown when a socket has no remote endpoint (listening or unconnected).
 pub const NO_REMOTE: &str = "—";
@@ -51,6 +53,10 @@ impl Cell {
 /// One table row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
+    /// Most severe finding, for colouring the FLAG cell (`None`: not flagged).
+    pub severity: Option<Severity>,
+    /// "Warning", "Info" or empty; the hover lists every finding (FR-003).
+    pub flag: Cell,
     pub protocol: &'static str,
     pub state: String,
     pub local: String,
@@ -66,6 +72,8 @@ pub struct Status {
     pub summary: String,
     /// Shown prominently; empty when the snapshot is complete.
     pub warnings: Vec<String>,
+    /// Number of connections with at least one finding.
+    pub flagged: usize,
 }
 
 /// Everything the UI needs for one snapshot.
@@ -162,6 +170,8 @@ pub fn state_menu_text(filter: &Filter) -> String {
 
 fn row(socket: &Socket) -> Row {
     Row {
+        severity: socket.findings.iter().map(|f| f.severity).max(),
+        flag: flag_cell(&socket.findings),
         protocol: socket.protocol.name(),
         state: socket.state.label(),
         local: socket.local.to_string(),
@@ -171,6 +181,50 @@ fn row(socket: &Socket) -> Row {
         user: user_cell(&socket.owner),
         process: process_cell(&socket.processes),
     }
+}
+
+/// The FLAG cell: the most severe finding's level, with the findings on hover as
+/// "DET-001 (Warning): explanation" (at most [`MAX_FINDINGS_IN_HINT`]). Explanations
+/// arrive escaped from the core (`detect`). Wording is "flagged for review", never a
+/// verdict.
+pub fn flag_cell(findings: &[Finding]) -> Cell {
+    let Some(severity) = findings.iter().map(|f| f.severity).max() else {
+        return Cell {
+            text: String::new(),
+            hint: None,
+        };
+    };
+    let mut details = findings
+        .iter()
+        .take(MAX_FINDINGS_IN_HINT)
+        .map(|f| {
+            format!(
+                "{} ({}): {}",
+                f.rule.id(),
+                f.severity.label(),
+                f.explanation
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if findings.len() > MAX_FINDINGS_IN_HINT {
+        details.push_str(&format!(
+            "\n\nand {} more findings",
+            findings.len() - MAX_FINDINGS_IN_HINT
+        ));
+    }
+    Cell::with_hint(
+        severity.label(),
+        format!("Flagged for review.\n\n{details}"),
+    )
+}
+
+/// Findings listed in the FLAG hover; further ones are counted.
+pub const MAX_FINDINGS_IN_HINT: usize = 10;
+
+/// "N flagged for review".
+pub fn flagged_text(flagged: usize) -> String {
+    format!("{flagged} flagged for review")
 }
 
 /// `name (uid)`, the UID alone if the name is unknown, or `unknown` without an owner.
@@ -263,7 +317,16 @@ pub fn status(snapshot: &Snapshot) -> Status {
             escape_text(failure)
         ));
     }
-    Status { summary, warnings }
+    let flagged = snapshot
+        .sockets
+        .iter()
+        .filter(|s| !s.findings.is_empty())
+        .count();
+    Status {
+        summary,
+        warnings,
+        flagged,
+    }
 }
 
 /// "updated N s ago".
@@ -325,6 +388,7 @@ mod tests {
             },
             inode: Some(inode),
             processes: Processes::Unobserved,
+            findings: vec![],
         }
     }
 
@@ -342,6 +406,7 @@ mod tests {
                 .map(|&(pid, name)| Process {
                     pid,
                     name: name.into(),
+                    exe: silentwire_core::Executable::Unknown,
                 })
                 .collect(),
         )
@@ -616,5 +681,49 @@ mod tests {
             monitoring_problem(None, true, s(60), Some(s(7))),
             Some("Warning: no update for 7 seconds.".into())
         );
+    }
+
+    #[test]
+    fn flag_cell_shows_most_severe_level_and_escaped_explanations() {
+        assert_eq!(flag_cell(&[]).text, "");
+        assert_eq!(flag_cell(&[]).hint, None);
+        let findings = vec![
+            Finding {
+                rule: silentwire_core::Rule::Det001,
+                severity: Severity::Warning,
+                explanation: "Process `x\\u{1b}[2J` (PID 1) runs from `/tmp/x`.".into(),
+            },
+            Finding {
+                rule: silentwire_core::Rule::Det004,
+                severity: Severity::Info,
+                explanation: "A process is connected to 203.0.113.5 on port 4444.".into(),
+            },
+        ];
+        let cell = flag_cell(&findings);
+        assert_eq!(cell.text, "Warning");
+        assert_eq!(
+            cell.hint.unwrap(),
+            "Flagged for review.\n\n\
+             DET-001 (Warning): Process `x\\u{1b}[2J` (PID 1) runs from `/tmp/x`.\n\n\
+             DET-004 (Info): A process is connected to 203.0.113.5 on port 4444."
+        );
+        let info_only = flag_cell(&findings[1..]);
+        assert_eq!(info_only.text, "Info");
+        assert_eq!(flagged_text(3), "3 flagged for review");
+    }
+
+    #[test]
+    fn rows_carry_severity_and_status_counts_flagged_connections() {
+        let mut flagged = socket(Protocol::Tcp, "10.0.0.1:1", None, 1);
+        flagged.findings = vec![Finding {
+            rule: silentwire_core::Rule::Det003,
+            severity: Severity::Info,
+            explanation: "x".into(),
+        }];
+        let snap = snapshot(vec![flagged, socket(Protocol::Tcp, "10.0.0.1:2", None, 2)]);
+        let prepared = prepare(&snap);
+        assert_eq!(prepared.rows[0].severity, Some(Severity::Info));
+        assert_eq!(prepared.rows[1].severity, None);
+        assert_eq!(prepared.status.flagged, 1);
     }
 }

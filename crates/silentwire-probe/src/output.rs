@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use silentwire_core::{Owner, Processes, Snapshot, Socket, SourceOutcome};
 
 /// Column header line.
-pub const HEADER: &str = "PROTO STATE LOCAL REMOTE UID USER INODE PROCESS";
+pub const HEADER: &str = "PROTO STATE LOCAL REMOTE UID USER INODE PROCESS FLAGS";
 
 // Escaping of untrusted text is shared with the desktop application.
 pub use silentwire_core::text::{escape_field as sanitize_field, escape_text as sanitize_text};
@@ -27,7 +27,7 @@ pub fn socket_line(socket: &Socket) -> String {
         .inode
         .map_or_else(|| "-".to_string(), |inode| inode.to_string());
     format!(
-        "{} {} {} {} {} {} {} {}",
+        "{} {} {} {} {} {} {} {} {}",
         socket.protocol.name(),
         socket.state.label(),
         socket.local,
@@ -35,8 +35,22 @@ pub fn socket_line(socket: &Socket) -> String {
         uid,
         sanitize_field(&socket.owner.display_name()),
         inode,
-        processes_field(&socket.processes)
+        processes_field(&socket.processes),
+        flags_field(socket)
     )
+}
+
+/// Renders the FLAGS column: detection rule IDs (FR-003) separated by commas, or `-`.
+pub fn flags_field(socket: &Socket) -> String {
+    if socket.findings.is_empty() {
+        return "-".to_string();
+    }
+    socket
+        .findings
+        .iter()
+        .map(|f| f.rule.id())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Renders the PROCESS column: `-` if not attributable, `unknown` if unobserved,
@@ -134,6 +148,7 @@ mod tests {
                 None => Processes::NotAttributable,
                 Some(_) => Processes::Unobserved,
             },
+            findings: vec![],
         }
     }
 
@@ -147,7 +162,7 @@ mod tests {
             None,
             Some(48505),
         ));
-        assert_eq!(line, "tcp LISTEN [::1]:631 * 0 root 48505 unknown");
+        assert_eq!(line, "tcp LISTEN [::1]:631 * 0 root 48505 unknown -");
     }
 
     #[test]
@@ -162,14 +177,14 @@ mod tests {
         ));
         assert_eq!(
             line,
-            "tcp LISTEN [::1]:631 [2001:db8::2]:443 61234 61234 1 unknown"
+            "tcp LISTEN [::1]:631 [2001:db8::2]:443 61234 61234 1 unknown -"
         );
     }
 
     #[test]
     fn unknown_owner_and_missing_inode_are_explicit() {
         let line = socket_line(&socket(Owner::Unknown, None, None));
-        assert_eq!(line, "tcp LISTEN [::1]:631 * unknown unknown - -");
+        assert_eq!(line, "tcp LISTEN [::1]:631 * unknown unknown - - -");
     }
 
     #[test]
@@ -182,7 +197,7 @@ mod tests {
             None,
             None,
         ));
-        assert_eq!(line.split(' ').count(), 8, "{line}");
+        assert_eq!(line.split(' ').count(), 9, "{line}");
         assert!(!line.contains('\n'));
     }
 
@@ -225,7 +240,7 @@ mod tests {
         };
         assert_eq!(
             render(&snapshot),
-            "PROTO STATE LOCAL REMOTE UID USER INODE PROCESS\n\
+            "PROTO STATE LOCAL REMOTE UID USER INODE PROCESS FLAGS\n\
              # processes: 10 found, 4 readable, 5 inaccessible, 1 vanished\n\
              # source tcp: read, 3 sockets, 1 parse errors\n\
              # source tcp6: absent\n\
@@ -240,10 +255,12 @@ mod tests {
             Process {
                 pid: 200,
                 name: "server".into(),
+                exe: silentwire_core::Executable::Unknown,
             },
             Process {
                 pid: 201,
                 name: "Web Content,x".into(),
+                exe: silentwire_core::Executable::Unknown,
             },
         ]);
         assert_eq!(
@@ -253,6 +270,7 @@ mod tests {
         let spoof = Processes::Observed(vec![Process {
             pid: 4321,
             name: "sshd/1".into(),
+            exe: silentwire_core::Executable::Unknown,
         }]);
         assert_eq!(processes_field(&spoof), "sshd\\u{2f}1/4321");
         assert_eq!(processes_field(&Processes::Unobserved), "unknown");
@@ -274,5 +292,24 @@ mod tests {
             "# processes: 0 found, 0 readable, 0 inaccessible, 0 vanished\n\
              # processes: FAILED: x\\u{a}y\n"
         );
+    }
+
+    #[test]
+    fn flags_column_lists_rule_ids() {
+        let mut s = socket(Owner::Unknown, None, None);
+        assert_eq!(flags_field(&s), "-");
+        s.findings = vec![
+            silentwire_core::Finding {
+                rule: silentwire_core::Rule::Det001,
+                severity: silentwire_core::Severity::Warning,
+                explanation: "a".into(),
+            },
+            silentwire_core::Finding {
+                rule: silentwire_core::Rule::Det003,
+                severity: silentwire_core::Severity::Info,
+                explanation: "b".into(),
+            },
+        ];
+        assert_eq!(flags_field(&s), "DET-001,DET-003");
     }
 }

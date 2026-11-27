@@ -119,6 +119,8 @@ pub struct FilterKey {
     family: IpFamily,
     state: StateCategory,
     loopback: bool,
+    /// `true` if detection produced at least one finding (FR-003).
+    flagged: bool,
     /// Case-folded search text, values separated by newlines (see
     /// [`FilterKey::from_socket`]).
     text: String,
@@ -161,6 +163,7 @@ impl FilterKey {
             family: socket.family,
             state: StateCategory::of(socket.state),
             loopback: is_loopback(socket.local.ip()),
+            flagged: !socket.findings.is_empty(),
             text: fold_case(&parts.join("\n")),
         }
     }
@@ -184,6 +187,8 @@ pub struct Filter {
     pub ipv6: bool,
     /// Show loopback connections.
     pub show_loopback: bool,
+    /// Show only connections with detection findings (FR-003).
+    pub flagged_only: bool,
     states: [bool; StateCategory::ALL.len()],
     search: String,
 }
@@ -196,6 +201,7 @@ impl Default for Filter {
             ipv4: true,
             ipv6: true,
             show_loopback: true,
+            flagged_only: false,
             states: [true; StateCategory::ALL.len()],
             search: String::new(),
         }
@@ -245,6 +251,7 @@ impl Filter {
             && family
             && self.state_shown(key.state)
             && (self.show_loopback || !key.loopback)
+            && (!self.flagged_only || key.flagged)
             && (self.search.is_empty() || key.text.contains(&self.search))
     }
 }
@@ -269,7 +276,9 @@ mod tests {
             processes: Processes::Observed(vec![Process {
                 pid: 9475,
                 name: "Chrome".into(),
+                exe: crate::model::Executable::Unknown,
             }]),
+            findings: vec![],
         }
     }
 
@@ -424,6 +433,7 @@ mod tests {
         s.processes = Processes::Observed(vec![Process {
             pid: 5,
             name: "Ελληνικά".into(),
+            exe: crate::model::Executable::Unknown,
         }]);
         let mut filter = Filter::default();
         filter.set_search("ελλην");
@@ -459,6 +469,7 @@ mod tests {
         s.processes = Processes::Observed(vec![Process {
             pid: 77,
             name: name.into(),
+            exe: crate::model::Executable::Unknown,
         }]);
         FilterKey::from_socket(&s)
     }
@@ -490,5 +501,25 @@ mod tests {
         let key = named("ΟΔΥΣΣΕΑΣ");
         assert!(finds(&key, "ΟΔΥΣ"));
         assert!(finds(&key, "οδυσ"));
+    }
+
+    #[test]
+    fn flagged_only_shows_connections_with_findings() {
+        let plain = tcp4("192.0.2.1:1");
+        let mut s = socket(Protocol::Tcp, IpFamily::V4, "192.0.2.1:2", State::Listen);
+        s.findings = vec![crate::model::Finding {
+            rule: crate::model::Rule::Det003,
+            severity: crate::model::Severity::Info,
+            explanation: "x".into(),
+        }];
+        let flagged = FilterKey::from_socket(&s);
+        let mut filter = Filter::default();
+        assert!(filter.matches(&plain) && filter.matches(&flagged));
+        filter.flagged_only = true;
+        assert!(!filter.is_default());
+        assert!(!filter.matches(&plain));
+        assert!(filter.matches(&flagged));
+        filter.tcp = false;
+        assert!(!filter.matches(&flagged), "combined with AND");
     }
 }

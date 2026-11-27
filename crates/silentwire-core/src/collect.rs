@@ -182,11 +182,14 @@ impl Collector {
                 },
             };
         }
-        Snapshot {
+        let mut snapshot = Snapshot {
             sockets,
             sources,
             process_scan: attribution.scan,
-        }
+        };
+        // Detection (FR-003) needs the complete, attributed snapshot.
+        crate::detect::detect(&mut snapshot);
+        snapshot
     }
 
     fn to_socket(&self, file: SourceFile, raw: RawSocket) -> Socket {
@@ -208,8 +211,9 @@ impl Collector {
             state: raw.state,
             owner,
             inode: (raw.inode != 0).then_some(raw.inode),
-            // Filled in after the process scan.
+            // Filled in after the process scan and detection.
             processes: Processes::Unobserved,
+            findings: Vec::new(),
         }
     }
 }

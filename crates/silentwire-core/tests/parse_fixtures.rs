@@ -59,6 +59,7 @@ fn sock(
             None => Processes::NotAttributable,
             Some(_) => Processes::Unobserved,
         },
+        findings: vec![],
     }
 }
 
@@ -68,6 +69,7 @@ fn observed(list: &[(u32, &str)]) -> Processes {
             .map(|&(pid, name)| Process {
                 pid,
                 name: name.to_string(),
+                exe: silentwire_core::Executable::Unknown,
             })
             .collect(),
     )
@@ -207,6 +209,23 @@ fn collects_every_fixture_socket_with_owners() {
     expected[2].processes = observed(&[(2000, "server"), (2001, "server")]); // shared
     expected[10].processes = observed(&[(3000, "py thon")]);
     expected[11].processes = observed(&[(3000, "py thon")]);
+    // Detection (FR-003): the listener on all interfaces (DET-003) and the connection to
+    // a public address on an uncommon port (DET-004; 2001:db8::/32 is not excluded).
+    expected[7].findings = vec![silentwire_core::Finding {
+        rule: silentwire_core::Rule::Det003,
+        severity: silentwire_core::Severity::Info,
+        explanation: "A program listens on port 22 on all network interfaces. It may be \
+                      reachable from other machines on the network, unless a firewall \
+                      blocks it."
+            .into(),
+    }];
+    expected[9].findings = vec![silentwire_core::Finding {
+        rule: silentwire_core::Rule::Det004,
+        severity: silentwire_core::Severity::Info,
+        explanation: "A process is connected to 2001:db8::2 on port 44322, which is not a \
+                      commonly used service port."
+            .into(),
+    }];
     assert_eq!(snapshot.sockets, expected);
     assert_eq!(
         snapshot.process_scan,

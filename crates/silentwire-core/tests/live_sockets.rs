@@ -246,11 +246,28 @@ fn live_snapshot_reads_all_tables_without_parse_errors() {
 
 // ---- M2: process attribution ----
 
+/// The executable of a process, read independently of the library.
+fn exe_of(pid: u32) -> silentwire_core::Executable {
+    let target = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+    let target = target.to_str().unwrap();
+    match target.strip_suffix(" (deleted)") {
+        Some(path) => silentwire_core::Executable::Path {
+            path: path.into(),
+            deleted: true,
+        },
+        None => silentwire_core::Executable::Path {
+            path: target.into(),
+            deleted: false,
+        },
+    }
+}
+
 fn my_process() -> silentwire_core::Process {
     let name = std::fs::read_to_string("/proc/self/comm").unwrap();
     silentwire_core::Process {
         pid: std::process::id(),
         name: name.trim_end_matches('\n').to_string(),
+        exe: exe_of(std::process::id()),
     }
 }
 
@@ -314,6 +331,7 @@ fn socket_shared_with_child_process_is_listed_once_with_both_processes() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
+    let child_exe = exe_of(child_pid);
     let snapshot = Collector::new().snapshot();
     drop(child);
 
@@ -324,6 +342,7 @@ fn socket_shared_with_child_process_is_listed_once_with_both_processes() {
         silentwire_core::Process {
             pid: child_pid,
             name: "sleep".to_string(),
+            exe: child_exe,
         },
     ];
     expected.sort_by_key(|p| p.pid);
@@ -372,4 +391,129 @@ fn sockets_without_inode_are_not_attributable() {
             silentwire_core::Processes::NotAttributable
         );
     }
+}
+
+// ---- M5: detection with real processes ----
+
+/// A private copy of `sleep` in a new directory under `/tmp`, removed on drop.
+struct TmpSleep {
+    dir: std::path::PathBuf,
+    exe: std::path::PathBuf,
+}
+
+impl TmpSleep {
+    fn new(tag: &str) -> TmpSleep {
+        use std::os::unix::fs::DirBuilderExt;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::path::PathBuf::from("/tmp")
+            .join(format!("silentwire-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let source = ["/bin/sleep", "/usr/bin/sleep"]
+            .into_iter()
+            .find(|p| std::path::Path::new(p).exists())
+            .unwrap();
+        let exe = dir.join("sw-test-sleep");
+        std::fs::copy(source, &exe).unwrap();
+        TmpSleep { dir, exe }
+    }
+}
+
+impl Drop for TmpSleep {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Starts the copied `sleep` holding a duplicate of a new listening socket. Returns
+/// `None` (test skipped) if `/tmp` does not allow executing programs.
+fn start_holding_listener(tmp: &TmpSleep) -> Option<(ChildGuard, SocketAddr, u32)> {
+    use std::os::fd::OwnedFd;
+    use std::process::{Command, Stdio};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let shared: OwnedFd = listener.try_clone().unwrap().into();
+    // ETXTBSY (26): another test thread forked while the copy was still open for
+    // writing; retry briefly. PermissionDenied: /tmp is mounted noexec; skip.
+    let mut attempts = 0;
+    let child = loop {
+        let spawned = Command::new(&tmp.exe)
+            .arg("30")
+            .stdin(Stdio::from(shared.try_clone().unwrap()))
+            .spawn();
+        match spawned {
+            Ok(child) => break ChildGuard(child),
+            Err(e) if e.raw_os_error() == Some(26) && attempts < 50 => {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("skipping: cannot run a program from /tmp (noexec?): {e}");
+                return None;
+            }
+            Err(e) => panic!("cannot start the test program: {e}"),
+        }
+    };
+    let pid = child.0.id();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .map(|c| c.trim() != "sw-test-sleep")
+        .unwrap_or(true)
+    {
+        assert!(Instant::now() < deadline, "child did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(listener); // the child keeps the socket open
+    Some((child, addr, pid))
+}
+
+fn findings_of(addr: SocketAddr) -> Vec<silentwire_core::Finding> {
+    let snapshot = Collector::new().snapshot();
+    find_one(&snapshot, Protocol::Tcp, addr, None).findings
+}
+
+#[test]
+fn det001_flags_a_program_running_from_tmp() {
+    let tmp = TmpSleep::new("det001");
+    let Some((_child, addr, pid)) = start_holding_listener(&tmp) else {
+        return;
+    };
+    let findings = findings_of(addr);
+    let det001 = findings
+        .iter()
+        .find(|f| f.rule == silentwire_core::Rule::Det001)
+        .unwrap_or_else(|| panic!("no DET-001 finding: {findings:?}"));
+    assert_eq!(det001.severity, silentwire_core::Severity::Warning);
+    assert!(det001.explanation.contains(&format!("(PID {pid})")));
+    assert!(det001.explanation.contains(tmp.exe.to_str().unwrap()));
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.rule == silentwire_core::Rule::Det002),
+        "file still exists: {findings:?}"
+    );
+}
+
+#[test]
+fn det002_flags_a_program_whose_file_was_deleted() {
+    let tmp = TmpSleep::new("det002");
+    let Some((_child, addr, _pid)) = start_holding_listener(&tmp) else {
+        return;
+    };
+    std::fs::remove_file(&tmp.exe).unwrap();
+    let findings = findings_of(addr);
+    let det002 = findings
+        .iter()
+        .find(|f| f.rule == silentwire_core::Rule::Det002)
+        .unwrap_or_else(|| panic!("no DET-002 finding: {findings:?}"));
+    assert_eq!(det002.severity, silentwire_core::Severity::Warning);
+    assert!(det002.explanation.contains("(deleted)"));
+    // It still ran from /tmp, so DET-001 fires as well.
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule == silentwire_core::Rule::Det001)
+    );
 }

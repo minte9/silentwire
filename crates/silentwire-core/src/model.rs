@@ -162,6 +162,84 @@ pub struct Socket {
     pub inode: Option<u64>,
     /// Processes holding this socket, as far as they are observable.
     pub processes: Processes,
+    /// Detection findings for this socket (FR-003); empty if none.
+    pub findings: Vec<Finding>,
+}
+
+/// The executable file of a process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Executable {
+    /// Not readable (other users' or protected processes) or not collected.
+    Unknown,
+    /// Path of the executable as reported by the kernel. Untrusted: display layers
+    /// must escape it.
+    Path {
+        /// The path, without the kernel's ` (deleted)` marker. Bytes that are not valid
+        /// UTF-8 are replaced (U+FFFD); the path is kept. Shared between all sockets of
+        /// the process.
+        path: std::sync::Arc<str>,
+        /// `true` if the file was deleted (or never existed on disk, e.g. memfd)
+        /// while the process runs.
+        deleted: bool,
+    },
+}
+
+/// Severity of a detection finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    /// Worth knowing; often legitimate.
+    Info,
+    /// Worth checking.
+    Warning,
+}
+
+impl Severity {
+    /// "Info" or "Warning".
+    pub fn label(self) -> &'static str {
+        match self {
+            Severity::Info => "Info",
+            Severity::Warning => "Warning",
+        }
+    }
+}
+
+/// Detection rules (FR-003).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Rule {
+    /// Executable in a temporary directory.
+    Det001,
+    /// Executable deleted while running.
+    Det002,
+    /// TCP listener on all interfaces.
+    Det003,
+    /// Uncommon port on a public remote address.
+    Det004,
+    /// Connections to many distinct remote addresses.
+    Det005,
+}
+
+impl Rule {
+    /// Identifier as shown to the user, e.g. `DET-001`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Rule::Det001 => "DET-001",
+            Rule::Det002 => "DET-002",
+            Rule::Det003 => "DET-003",
+            Rule::Det004 => "DET-004",
+            Rule::Det005 => "DET-005",
+        }
+    }
+}
+
+/// One detection result for a socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    /// The rule that fired.
+    pub rule: Rule,
+    /// Its severity.
+    pub severity: Severity,
+    /// Plain-language explanation with the concrete values (raw; escape for display).
+    pub explanation: String,
 }
 
 /// A process holding a socket.
@@ -172,6 +250,8 @@ pub struct Process {
     /// Process name from `/proc/<pid>/comm` (at most 15 bytes, chosen by the process
     /// itself). Untrusted: display layers must escape it.
     pub name: String,
+    /// The executable file (DET-001/DET-002).
+    pub exe: Executable,
 }
 
 /// Which processes hold a socket (FR-001: zero, one or multiple; never duplicated).
