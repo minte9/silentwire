@@ -1,0 +1,213 @@
+//! Text rendering of snapshots.
+//!
+//! Output is one socket per line with whitespace-separated columns, so it can be
+//! processed with standard tools. Every column is guaranteed to contain no whitespace.
+//! Lines starting with `#` are comments (source status).
+
+use std::fmt::Write as _;
+
+use silentwire_core::{Owner, Snapshot, Socket, SourceOutcome};
+
+/// Column header line.
+pub const HEADER: &str = "PROTO STATE LOCAL REMOTE UID USER INODE";
+
+/// Escapes a column value: control characters, whitespace and backslashes are
+/// replaced so the value cannot split columns or manipulate a terminal. An empty value
+/// is rendered as `\u{0}` so that it still occupies a column.
+pub fn sanitize_field(text: &str) -> String {
+    let out = escape(text, true);
+    if out.is_empty() {
+        "\\u{0}".to_string()
+    } else {
+        out
+    }
+}
+
+/// Escapes free text for a comment line: control characters and backslashes only.
+pub fn sanitize_text(text: &str) -> String {
+    escape(text, false)
+}
+
+fn escape(text: &str, escape_whitespace: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\\' {
+            out.push_str("\\\\");
+        } else if c.is_control() || (escape_whitespace && c.is_whitespace()) {
+            let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Renders one socket as a line of columns.
+pub fn socket_line(socket: &Socket) -> String {
+    let remote = socket
+        .remote
+        .map_or_else(|| "*".to_string(), |addr| addr.to_string());
+    let uid = match socket.owner {
+        Owner::Known { uid, .. } => uid.to_string(),
+        Owner::Unknown => "unknown".to_string(),
+    };
+    let inode = socket
+        .inode
+        .map_or_else(|| "-".to_string(), |inode| inode.to_string());
+    format!(
+        "{} {} {} {} {} {} {}",
+        socket.protocol.name(),
+        socket.state.label(),
+        socket.local,
+        remote,
+        uid,
+        sanitize_field(&socket.owner.display_name()),
+        inode
+    )
+}
+
+/// Renders the full snapshot: header, sockets and source status comments.
+pub fn render(snapshot: &Snapshot) -> String {
+    let mut out = String::new();
+    out.push_str(HEADER);
+    out.push('\n');
+    for socket in &snapshot.sockets {
+        out.push_str(&socket_line(socket));
+        out.push('\n');
+    }
+    out.push_str(&render_sources(snapshot));
+    out
+}
+
+/// Renders one `#` comment line per source table.
+pub fn render_sources(snapshot: &Snapshot) -> String {
+    let mut out = String::new();
+    for source in &snapshot.sources {
+        let name = source.file.file_name();
+        let _ = match &source.outcome {
+            SourceOutcome::Read {
+                sockets,
+                parse_errors,
+            } => writeln!(
+                out,
+                "# source {name}: read, {sockets} sockets, {parse_errors} parse errors"
+            ),
+            SourceOutcome::Absent => writeln!(out, "# source {name}: absent"),
+            SourceOutcome::Failed(reason) => {
+                writeln!(out, "# source {name}: FAILED: {}", sanitize_text(reason))
+            }
+        };
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use silentwire_core::{IpFamily, Protocol, SourceFile, SourceStatus, State};
+
+    fn socket(owner: Owner, remote: Option<&str>, inode: Option<u64>) -> Socket {
+        Socket {
+            protocol: Protocol::Tcp,
+            family: IpFamily::V6,
+            local: "[::1]:631".parse().unwrap(),
+            remote: remote.map(|r| r.parse().unwrap()),
+            state: State::Listen,
+            owner,
+            inode,
+        }
+    }
+
+    #[test]
+    fn sanitize_field_escapes_control_whitespace_and_backslash() {
+        assert_eq!(sanitize_field("alice"), "alice");
+        assert_eq!(sanitize_field("a b"), "a\\u{20}b");
+        assert_eq!(sanitize_field("\u{1b}[31mred"), "\\u{1b}[31mred");
+        assert_eq!(sanitize_field("tab\there"), "tab\\u{9}here");
+        assert_eq!(sanitize_field("back\\slash"), "back\\\\slash");
+        assert_eq!(sanitize_field("\u{85}"), "\\u{85}");
+        assert_eq!(sanitize_field(""), "\\u{0}");
+    }
+
+    #[test]
+    fn sanitize_text_keeps_spaces_but_escapes_controls() {
+        assert_eq!(sanitize_text("read failed: x\ny"), "read failed: x\\u{a}y");
+    }
+
+    #[test]
+    fn known_owner_with_username() {
+        let line = socket_line(&socket(
+            Owner::Known {
+                uid: 0,
+                username: Some("root".into()),
+            },
+            None,
+            Some(48505),
+        ));
+        assert_eq!(line, "tcp LISTEN [::1]:631 * 0 root 48505");
+    }
+
+    #[test]
+    fn unresolved_username_shows_uid() {
+        let line = socket_line(&socket(
+            Owner::Known {
+                uid: 61234,
+                username: None,
+            },
+            Some("[2001:db8::2]:443"),
+            Some(1),
+        ));
+        assert_eq!(line, "tcp LISTEN [::1]:631 [2001:db8::2]:443 61234 61234 1");
+    }
+
+    #[test]
+    fn unknown_owner_and_missing_inode_are_explicit() {
+        let line = socket_line(&socket(Owner::Unknown, None, None));
+        assert_eq!(line, "tcp LISTEN [::1]:631 * unknown unknown -");
+    }
+
+    #[test]
+    fn every_column_is_free_of_whitespace() {
+        let line = socket_line(&socket(
+            Owner::Known {
+                uid: 5,
+                username: Some("evil name\n\u{1b}".into()),
+            },
+            None,
+            None,
+        ));
+        assert_eq!(line.split(' ').count(), 7, "{line}");
+        assert!(!line.contains('\n'));
+    }
+
+    #[test]
+    fn sources_are_rendered_as_comments() {
+        let snapshot = Snapshot {
+            sockets: vec![],
+            sources: vec![
+                SourceStatus {
+                    file: SourceFile::Tcp,
+                    outcome: SourceOutcome::Read {
+                        sockets: 3,
+                        parse_errors: 1,
+                    },
+                },
+                SourceStatus {
+                    file: SourceFile::Tcp6,
+                    outcome: SourceOutcome::Absent,
+                },
+                SourceStatus {
+                    file: SourceFile::Udp,
+                    outcome: SourceOutcome::Failed("read failed: x\ny".into()),
+                },
+            ],
+        };
+        assert_eq!(
+            render(&snapshot),
+            "PROTO STATE LOCAL REMOTE UID USER INODE\n\
+             # source tcp: read, 3 sockets, 1 parse errors\n\
+             # source tcp6: absent\n\
+             # source udp: FAILED: read failed: x\\u{a}y\n"
+        );
+    }
+}

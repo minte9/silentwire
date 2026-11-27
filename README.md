@@ -8,6 +8,18 @@ SilentWire runs as a normal user, sends no data anywhere, and never blocks traff
 
 **Status:** early development — no usable release yet.
 
+## Building and Checking (development)
+
+Requires the Rust toolchain installed per user via `rustup` (the version is pinned in
+`rust-toolchain.toml`) and `cargo-deny`. No root privileges are needed.
+
+```bash
+. "$HOME/.cargo/env"                       # if cargo is not on PATH
+scripts/check.sh                           # all mandatory checks
+cargo run --release -p silentwire-probe    # print a socket snapshot
+scripts/compare-ss.sh                      # validate the snapshot against `ss`
+```
+
 ## Documentation
 
 - [Product definition](docs/PRODUCT.md)

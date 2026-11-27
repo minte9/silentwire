@@ -1,0 +1,46 @@
+# cargo-deny policy (docs/DEVELOPMENT.md §2, ADR-0005).
+# Run with `cargo deny check`. The advisories check downloads the RustSec database.
+
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+# Vulnerabilities, unmaintained and yanked crates are errors by default.
+ignore = []
+
+[licenses]
+# MIT-compatible permissive licenses only.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+# The allow list anticipates future dependencies; unused entries are not an error.
+unused-allowed-license = "allow"
+exceptions = []
+
+[licenses.private]
+# Workspace crates are not published but are still checked against the allow list.
+ignore = false
+
+[bans]
+# Duplicate versions are common in GUI dependency trees (M3); warn only.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+# crates.io is the only allowed source.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

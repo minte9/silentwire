@@ -367,7 +367,21 @@ UI criteria in M3.
 - Address decoding uses the kernel's native byte order; tested on x86_64 only.
 - No process information until M2.
 
-## 12. Decisions
+## 12. Implementation Notes and Deviations
+
+- `error.rs` was not needed: `Collector::snapshot()` never fails as a whole and
+  per-table failures are reported as `SourceOutcome::Failed(reason)`.
+- Any missing table (not only `tcp6`/`udp6`) is reported as `Absent`; on Linux the
+  IPv4 tables always exist when networking is enabled.
+- `compare-ss.sh` takes four listings per round (probe, ss, probe, ss) and checks
+  stable sockets in both directions, and it also compares inode numbers, which makes
+  the match stricter than planned.
+- `scripts/socket-load.py` creates exactly N sockets (an extra listener is added when
+  N is even).
+- Rust 1.100.0 is pinned; rustup downloaded it once more under its version name
+  although the same version was installed as `stable`.
+
+## 13. Decisions
 
 All decisions required for M1 were taken on 2026-11-27 (`docs/DECISIONS.md` D15–D22):
 `/etc/passwd` username resolution with UID fallback, toolchain and `cargo-deny`

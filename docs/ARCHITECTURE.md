@@ -37,11 +37,17 @@ Development scripts live in `scripts/` (`check.sh`, `compare-ss.sh`, `socket-loa
 
 ### 2.1 Collector (`silentwire-core::collect`)
 
+Public API: `Collector::new()` and `Collector::snapshot() -> Snapshot`. A collector is
+reused across snapshots so the username cache persists.
+
 - Reads `/proc/net/tcp`, `/proc/net/tcp6`, `/proc/net/udp`, `/proc/net/udp6`.
 - Produces one record per socket: protocol, IP version, local/remote address and port,
   state, owner UID, socket inode.
 - Parsing is a pure function over file contents and is unit-tested with fixtures.
 - Does not execute external commands.
+- Each table is read with a 64 MiB limit. A table that does not exist is reported as
+  absent; any other read failure is reported for that table, and the other tables are
+  still returned. Malformed lines are skipped and counted.
 
 ### 2.2 Owner resolver (`silentwire-core::owner`)
 
