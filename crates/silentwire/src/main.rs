@@ -23,3 +23,28 @@ fn main() -> eframe::Result {
         Box::new(|cc| Ok(Box::new(app::SilentWireApp::new(cc)))),
     )
 }
+
+#[cfg(test)]
+mod packaging_tests {
+    /// The menu entry (packaging/silentwire.desktop) must start the launcher and use
+    /// the shipped icon; desktop-file-validate checks the format in scripts/check.sh.
+    #[test]
+    fn desktop_entry_starts_the_launcher_with_the_shipped_icon() {
+        let entry = include_str!("../../../packaging/silentwire.desktop");
+        let value = |key: &str| {
+            entry
+                .lines()
+                .find_map(|line| line.strip_prefix(&format!("{key}=")))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        assert_eq!(value("Type"), "Application");
+        assert_eq!(value("Name"), "SilentWire");
+        assert_eq!(value("Exec"), "silentwire");
+        assert_eq!(value("Icon"), "silentwire");
+        assert_eq!(value("Terminal"), "false");
+        let icon = include_str!("../../../packaging/silentwire.svg");
+        assert!(icon.contains("<svg"));
+        let launcher = include_str!("../../../packaging/silentwire-launcher.sh");
+        assert!(launcher.contains("exec /usr/lib/silentwire/silentwire \"$@\""));
+    }
+}

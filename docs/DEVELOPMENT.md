@@ -44,6 +44,7 @@ first failure.
 | 4 | Tests | `cargo test --workspace --locked` | Unit and integration tests |
 | 5 | Documentation | `cargo doc --workspace --no-deps --locked` with `RUSTDOCFLAGS="-D warnings"` | Public API docs build without broken links |
 | 6 | Dependency policy and advisories | `cargo deny check` | Known vulnerabilities (RustSec advisory database), licenses (MIT-compatible), banned crates, allowed sources (crates.io only), duplicate versions |
+| 7 | Packaging files | `desktop-file-validate`, `sh -n`/`bash -n`, Python syntax check | Menu entry, launcher, package build script and licence generator are well-formed |
 
 ### Code-level rules enforced by the compiler
 

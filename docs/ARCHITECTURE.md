@@ -194,6 +194,19 @@ reused across snapshots so the username cache persists.
 - Dependencies are minimised and checked with `cargo deny` (vulnerabilities, licenses,
   sources).
 
+## 5b. Packaging (M6, ADR-0005)
+
+- `scripts/build-deb.sh` builds `silentwire_<version>_amd64.deb` with `dpkg-deb` only
+  (`--root-owner-group`, no `fakeroot`), after all mandatory checks.
+- Installed files: `/usr/lib/silentwire/silentwire` (stripped binary),
+  `/usr/bin/silentwire` (launcher), the menu entry, an SVG icon, and
+  `/usr/share/doc/silentwire/` (Debian copyright file with the MIT and bundled font
+  licences, `third-party-licenses.txt.gz` for all crates in the binary, changelog).
+- The launcher sets `XDG_CACHE_HOME` to its standard default when unset, which stops
+  Mesa's NSS user lookup (D40), and execs the binary with the user's privileges.
+- No maintainer scripts, services, capabilities or `setuid`. Dependencies are the
+  libraries the application loads at run time (`dlopen`), declared explicitly.
+
 ## 6. Build and Quality Gates
 
 Defined in `docs/DEVELOPMENT.md` §2 and run by `scripts/check.sh`. All SilentWire

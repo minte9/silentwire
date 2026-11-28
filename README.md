@@ -10,6 +10,18 @@ SilentWire runs as a normal user, sends no data anywhere, and never blocks traff
 users and processes, with filtering and suspicious-activity detection; the installable
 package is not done yet.
 
+## Installing (Ubuntu 20.04 or later, amd64)
+
+```bash
+scripts/build-deb.sh                                   # builds target/deb/silentwire_0.1.0_amd64.deb
+sudo apt install ./target/deb/silentwire_0.1.0_amd64.deb
+```
+
+Start **SilentWire** from the application menu (or run `silentwire`). It runs as your
+user; installing only copies files (no install scripts, no services, no special
+permissions). Remove it with `sudo apt remove silentwire`. Licence texts are in
+`/usr/share/doc/silentwire/`.
+
 ## Running the Desktop Application (development)
 
 ```bash

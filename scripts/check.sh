@@ -18,5 +18,10 @@ step "3. Lint";              cargo clippy --workspace --all-targets --locked -- 
 step "4. Tests";             cargo test --workspace --locked
 step "5. Documentation";     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 step "6. Dependency policy"; cargo deny check
+step "7. Packaging files"
+desktop-file-validate packaging/silentwire.desktop
+sh -n packaging/silentwire-launcher.sh
+bash -n scripts/build-deb.sh
+python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' scripts/third-party-licenses.py
 
 printf '\nAll mandatory checks passed.\n'

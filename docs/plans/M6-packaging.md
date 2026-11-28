@@ -159,7 +159,26 @@ later (glibc 2.30 symbols at most).
 - The full GUI test runs under a virtual X server in the container; the real desktop
   test is the reference-machine installation (decision C).
 
-## 10. Decisions Requiring Approval
+## 10. Implementation Notes
+
+- **Crate list for licences:** `cargo tree -p silentwire -e normal` (108 crates), not
+  the `cargo metadata` resolve graph, which also lists 27 optional crates that are not
+  compiled in (e.g. the wgpu renderer).
+- **Crates without a licence file:** 13 crates (the egui family, `accesskit`,
+  `enum-map`, `profiling`) publish no licence file; all are "MIT OR Apache-2.0". The
+  generator writes the standard MIT text with the copyright holders from their
+  manifests and marks it as such. A crate without licence file and without an MIT
+  option stops the build.
+- **Clean-system test replaced (D53):** the libraries the application actually loads
+  (55, from `/proc/<pid>/maps`) belong to 46 packages; all are covered by the declared
+  dependencies or their dependencies (`apt-cache depends --recurse`), and every
+  declared dependency exists in the Ubuntu 20.04 archive. This cannot prove the
+  absence of a missing transitive file the way a clean installation would.
+- **Launcher (D40):** with `XDG_CACHE_HOME` unset, a direct start made 2 `nscd`
+  connections; through the launcher logic, 0.
+- `scripts/check.sh` gained step 7 (packaging files).
+
+## 11. Decisions Requiring Approval
 
 1. Approve this plan and the start of M6.
 2. **Decision A — Maintainer field** (required by the package format). Name and email

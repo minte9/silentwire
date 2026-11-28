@@ -1,0 +1,6 @@
+silentwire (0.1.0) focal; urgency=low
+
+  * First MVP release: live TCP/UDP connections with users and processes,
+    filtering, and connections flagged for review (FR-001, FR-002, FR-003).
+
+ -- minte9 <noreply@localhost>  Sat, 28 Nov 2026 00:00:00 +0000
