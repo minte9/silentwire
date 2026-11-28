@@ -57,3 +57,4 @@ Decisions taken by the Product Owner. Architectural decisions are elaborated in
 | D50 | 2026-11-27 | DET-004 checks outgoing connections only; TCP connections to a local listening port are incoming and skipped. Delegated to Claude Code. | FR-003 |
 | D51 | 2026-11-27 | FR-003 Known Limitations section added. Delegated to Claude Code. | FR-003 |
 | D52 | 2026-11-27 | M5 accepted and merged into `master` locally; no push. Delegated to Claude Code. | ROADMAP.md |
+| D53 | 2026-11-28 | M6 plan approved. Maintainer `minte9 <noreply@localhost>`. No Docker clean-system test (decision B: no); dependencies are checked against the libraries actually loaded and the Ubuntu 20.04 archive instead. The Product Owner runs the `sudo` installation. | `docs/plans/M6-packaging.md` |
