@@ -22,6 +22,7 @@ mod collect;
 pub mod detect;
 pub mod filter;
 pub mod helper_protocol;
+pub mod known;
 mod model;
 mod owner;
 mod process;

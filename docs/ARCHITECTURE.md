@@ -39,7 +39,7 @@ The repository is a Cargo workspace:
 
 | Crate | Type | Responsibility |
 |---|---|---|
-| `silentwire-core` | library | Domain model, socket collection, owner and process resolution, escaping of untrusted text (`text`), filtering (`filter`), detection (`detect`). No GUI dependency. Holds most logic and tests. |
+| `silentwire-core` | library | Domain model, socket collection, owner and process resolution, escaping of untrusted text (`text`), filtering (`filter`), detection (`detect`), known-process descriptions (`known`). No GUI dependency. Holds most logic and tests. |
 | `silentwire-helper` | library + binary | The privileged helper program (FR-004, ADR-0007) and the window's client for it (`client`). No third-party dependencies. |
 | `silentwire` | binary | egui desktop application: collector thread, display conversion, rendering, helper session. The only crate with GUI dependencies. |
 | `silentwire-probe` | binary (development tool) | Prints the collected snapshot as text for validating FR-001 against `ss`, and measures snapshot duration (`--bench`). Not packaged. |
@@ -127,6 +127,18 @@ reused across snapshots so the username cache persists.
 - Detection never blocks or modifies anything. The window shows findings as
   "flagged for review" with escaped explanations; `FilterKey` carries a flagged
   marker for the "Flagged only" filter.
+
+### 2.4c Known processes (`silentwire-core::known`, FR-005)
+
+- A constant list of common Ubuntu programs: name (`comm`), expected executable
+  paths (exact, or with one `*` segment for snap revisions) and a description.
+- `recognize(&Process)` matches the name exactly, then the path: `Verified` (path
+  matches; may be deleted), `NameOnly` (path unknown) or `UnexpectedPath`.
+  `explanation` turns the result into display-ready text; the only untrusted value,
+  the actual path, is escaped and shortened like detection paths.
+- Informational only: no finding, no effect on filters or detection (D62). The view
+  appends the distinct explanations (at most 5) to the process cell's hover text,
+  once per snapshot on the collector thread.
 
 ### 2.5 Text escaping (`silentwire-core::text`)
 

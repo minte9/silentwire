@@ -13,6 +13,7 @@ Detailed milestone plans live in `docs/plans/`.
 | M5 — Detection | Rule engine with explanations | FR-003 | FR-003 approved (D48); plan approved (D49) | Done (accepted 2026-11-27) |
 | M6 — Packaging | `.deb` package; dependency coverage check (D53), installation on the reference machine | PRODUCT §8, ADR-0005, D38, D40 | plan approved (D53) | Done (accepted 2026-11-28) |
 | M7 — Show all processes | On-demand privileged helper (pkexec, setpriv), merge into snapshots | FR-004 | plan approved (D58) | Done (accepted 2026-11-28) |
+| M8 — Known processes | Built-in descriptions of common processes in the Process hover text, verified by executable path | FR-005 | FR-005 and plan approved (D63) | In progress |
 
 ## Postponed (after MVP monitoring works)
 

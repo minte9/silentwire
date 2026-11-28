@@ -56,6 +56,10 @@ list by protocol, IP version, state and loopback, and the search field finds pro
 names, PIDs, users, UIDs, addresses and ports. The FLAG column marks connections
 flagged for review (hover for the explanation); "Flagged only" shows just those. Connections of other users'
 and protected processes show the process as "unknown" (hover for an explanation).
+Hovering over a process also explains common Ubuntu programs (for example
+`avahi-daemon`, `systemd-resolved`, `NetworkManager`). The explanation counts as verified
+only when the program runs from its usual file; otherwise it is marked "identified by name
+only" or "unexpected location".
 Tested in GNOME on X11 (Ubuntu 20.04).
 
 ## Building and Checking (development)

@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use silentwire_core::filter::{Filter, FilterKey, StateCategory};
+use silentwire_core::known;
 use silentwire_core::text::{display_name, escape_text};
 use silentwire_core::{
     Finding, Owner, Process, Processes, Severity, Snapshot, Socket, SourceOutcome,
@@ -270,18 +271,37 @@ pub fn process_cell(processes: &Processes) -> Cell {
 }
 
 /// One line per process ("PID 812: sshd"), so the PID is unambiguous even if a name
-/// imitates the "name (pid)" format.
+/// imitates the "name (pid)" format. Below, after an empty line, the descriptions of
+/// known processes (FR-005), each distinct text once, at most
+/// [`MAX_DESCRIPTIONS_IN_HINT`].
 fn process_hint(list: &[Process]) -> String {
-    let mut lines: Vec<String> = list
+    let listed = list.get(..MAX_PROCESSES_IN_HINT).unwrap_or(list);
+    let mut lines: Vec<String> = listed
         .iter()
-        .take(MAX_PROCESSES_IN_HINT)
         .map(|p| format!("PID {}: {}", p.pid, display_name(&p.name)))
         .collect();
     if list.len() > MAX_PROCESSES_IN_HINT {
         lines.push(format!("and {} more", list.len() - MAX_PROCESSES_IN_HINT));
     }
+    let mut descriptions: Vec<String> = Vec::new();
+    for p in listed {
+        if let Some(recognition) = known::recognize(p) {
+            let text = known::explanation(p, recognition);
+            if !descriptions.contains(&text) {
+                descriptions.push(text);
+            }
+        }
+    }
+    if !descriptions.is_empty() {
+        descriptions.truncate(MAX_DESCRIPTIONS_IN_HINT);
+        lines.push(String::new());
+        lines.extend(descriptions);
+    }
     lines.join("\n")
 }
+
+/// Distinct known-process descriptions in the hover text of a process cell (FR-005).
+pub const MAX_DESCRIPTIONS_IN_HINT: usize = 5;
 
 /// Status line for a snapshot.
 pub fn status(snapshot: &Snapshot) -> Status {
@@ -537,6 +557,78 @@ mod tests {
         assert_eq!(hint.lines().count(), MAX_PROCESSES_IN_HINT + 1);
         assert!(hint.starts_with("PID 1: w\n"));
         assert!(hint.ends_with("PID 20: w\nand 5 more"));
+    }
+
+    fn proc_at(pid: u32, name: &str, exe: Option<&str>) -> Process {
+        Process {
+            pid,
+            name: name.into(),
+            exe: match exe {
+                Some(path) => silentwire_core::Executable::Path {
+                    path: path.into(),
+                    deleted: false,
+                },
+                None => silentwire_core::Executable::Unknown,
+            },
+        }
+    }
+
+    #[test]
+    fn known_processes_get_a_description_below_the_pid_lines() {
+        let list = vec![
+            proc_at(1269, "avahi-daemon", Some("/usr/sbin/avahi-daemon")),
+            proc_at(1270, "avahi-daemon", Some("/usr/sbin/avahi-daemon")),
+            proc_at(1300, "my-tool", Some("/usr/bin/my-tool")),
+        ];
+        let hint = process_cell(&Processes::Observed(list)).hint.unwrap();
+        let lines: Vec<&str> = hint.lines().collect();
+        assert_eq!(lines.len(), 5, "{hint}");
+        assert_eq!(
+            lines[..4],
+            [
+                "PID 1269: avahi-daemon",
+                "PID 1270: avahi-daemon",
+                "PID 1300: my-tool",
+                ""
+            ]
+        );
+        assert!(lines[4].starts_with("avahi-daemon: Local network discovery"));
+    }
+
+    #[test]
+    fn name_only_and_unexpected_path_are_marked() {
+        let list = vec![
+            proc_at(5, "cupsd", None),
+            proc_at(6, "sshd", Some("/tmp/sshd")),
+        ];
+        let hint = process_cell(&Processes::Observed(list)).hint.unwrap();
+        assert!(hint.contains("\ncupsd (identified by name only, not verified): Printing"));
+        assert!(hint.contains("\nsshd: unexpected location `/tmp/sshd`"));
+        assert!(!hint.contains("OpenSSH"));
+    }
+
+    #[test]
+    fn unlisted_processes_keep_their_hover_text() {
+        let hint = process_cell(&procs(&[(1, "my-tool")])).hint.unwrap();
+        assert_eq!(hint, "PID 1: my-tool");
+    }
+
+    #[test]
+    fn descriptions_are_capped() {
+        let names = [
+            "sshd", "cupsd", "smbd", "nmbd", "snapd", "dockerd", "chronyd",
+        ];
+        let list: Vec<Process> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| proc_at(i as u32 + 1, n, None))
+            .collect();
+        let hint = process_cell(&Processes::Observed(list)).hint.unwrap();
+        assert_eq!(
+            hint.lines().count(),
+            names.len() + 1 + MAX_DESCRIPTIONS_IN_HINT
+        );
+        assert!(!hint.contains("chronyd (identified"));
     }
 
     #[test]

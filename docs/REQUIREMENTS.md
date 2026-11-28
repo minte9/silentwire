@@ -215,6 +215,62 @@ As an Ubuntu user, I want to see which process owns every connection, including 
 
 ---
 
+## FR-005 — Descriptions of Known Processes
+
+**Priority:** Could have
+
+**Status:** Approved (2026-11-28, D62, D63)
+
+### User Story
+
+As an Ubuntu user, I want a short explanation of common system services and
+applications, so that I can tell normal background activity from something worth
+checking.
+
+### Acceptance Criteria
+
+- SilentWire contains a fixed, built-in list of common Ubuntu programs. Each entry has
+  the process name, the expected executable path(s) and a plain-language description
+  of one or two sentences (what the program does, what its typical ports mean).
+- The hover text of the Process cell shows the description below the existing
+  `PID <n>: <name>` line, for each listed process of the connection.
+- A description is shown as verified only when both the process name and the
+  executable path match the entry.
+- When the name matches but the executable path is unknown (another user's or a
+  protected process without Show all processes, FR-004), the description is shown
+  marked "identified by name only, not verified".
+- When the name matches but the executable path differs, no description is shown;
+  the hover text says instead that the program runs from an unexpected location,
+  naming the actual and the expected path(s).
+- When the path matches but the file was deleted or replaced while running, the
+  description is shown with a note that the program was updated or removed while
+  running.
+- Unlisted processes keep their current hover text.
+- The list is part of the program: no network access, no files read beyond what
+  FR-001/FR-003 already collect, no user-editable configuration.
+
+### Out of Scope
+
+- A detection rule for name/path mismatches (would change FR-003; may be proposed
+  separately, D62).
+- Descriptions for ports or remote addresses without a known process.
+- User-defined descriptions or online lookups (D8).
+- Programs run by an interpreter (Python, Java, shell scripts): their executable is
+  the interpreter, so they cannot be verified by path.
+
+### Known Limitations
+
+- The list covers common programs of a stock Ubuntu desktop and a few widely used
+  applications; anything else has no description.
+- A verified match means only "this name runs from the expected file". It does not
+  prove the file itself is genuine or unmodified.
+- Legitimate alternative installations (for example a program built into
+  `/usr/local`) are reported as an unexpected location.
+- Process names are at most 15 characters (kernel limit); the list uses the
+  shortened names.
+
+---
+
 ## Non-Functional Requirements — Performance and Privacy
 
 **Status:** Approved (2026-11-27); NFR-003, NFR-004 revised and NFR-007 added after M3

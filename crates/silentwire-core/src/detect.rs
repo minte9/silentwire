@@ -82,7 +82,7 @@ fn shown_path(path: &str) -> String {
 }
 
 /// A path for an explanation, quoted.
-fn quoted_path(path: &str) -> String {
+pub(crate) fn quoted_path(path: &str) -> String {
     quoted(&shown_path(path))
 }
 
