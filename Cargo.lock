@@ -1826,11 +1826,19 @@ dependencies = [
  "eframe",
  "egui_extras",
  "silentwire-core",
+ "silentwire-helper",
 ]
 
 [[package]]
 name = "silentwire-core"
 version = "0.1.0"
+
+[[package]]
+name = "silentwire-helper"
+version = "0.1.0"
+dependencies = [
+ "silentwire-core",
+]
 
 [[package]]
 name = "silentwire-probe"

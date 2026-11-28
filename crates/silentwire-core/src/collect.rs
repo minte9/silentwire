@@ -7,7 +7,8 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::model::{
-    IpFamily, Owner, Processes, Protocol, Snapshot, Socket, SourceFile, SourceOutcome, SourceStatus,
+    IpFamily, Owner, Process, Processes, Protocol, Snapshot, Socket, SourceFile, SourceOutcome,
+    SourceStatus, SystemProcesses,
 };
 use crate::owner::UserDirectory;
 use crate::process::{self, RealFs};
@@ -130,6 +131,17 @@ impl Collector {
     /// only once. Records without an inode (timewait minisockets, request sockets,
     /// orphaned sockets) cannot be de-duplicated this way and may rarely appear twice.
     pub fn snapshot(&mut self) -> Snapshot {
+        self.snapshot_with(|| None)
+    }
+
+    /// Like [`Collector::snapshot`], and additionally merges the processes returned by
+    /// `system` (the privileged helper, FR-004) before detection runs. `system` is
+    /// called after the user's own process scan; `None` means no helper data.
+    ///
+    /// Merging fills in processes the user's own scan could not see; for a PID seen
+    /// by both, the user's own observation is kept. The helper's statistics are
+    /// reported in [`Snapshot::system_scan`].
+    pub fn snapshot_with(&mut self, system: impl FnOnce() -> Option<SystemProcesses>) -> Snapshot {
         self.users.refresh();
         let mut sockets = Vec::new();
         let mut sources = Vec::with_capacity(SourceFile::ALL.len());
@@ -170,7 +182,8 @@ impl Collector {
             sources.push(SourceStatus { file, outcome });
         }
 
-        // Attribute sockets to processes by joining on the inode.
+        // Attribute sockets to processes by joining on the inode. The helper's
+        // processes are merged in afterwards.
         let wanted: HashSet<u64> = sockets.iter().filter_map(|s| s.inode).collect();
         let attribution = process::scan(&RealFs, &self.proc_root, &wanted);
         for socket in &mut sockets {
@@ -182,10 +195,15 @@ impl Collector {
                 },
             };
         }
+        let system = system();
+        if let Some(system) = &system {
+            merge(&mut sockets, &system.by_inode);
+        }
         let mut snapshot = Snapshot {
             sockets,
             sources,
             process_scan: attribution.scan,
+            system_scan: system.map(|s| s.scan),
         };
         // Detection (FR-003) needs the complete, attributed snapshot.
         crate::detect::detect(&mut snapshot);
@@ -193,28 +211,94 @@ impl Collector {
     }
 
     fn to_socket(&self, file: SourceFile, raw: RawSocket) -> Socket {
-        // Timewait minisockets (TIME_WAIT and orphaned FIN-WAIT-2) have no owner; the
-        // kernel reports UID 0 for them.
-        let owner = if raw.timewait {
-            Owner::Unknown
-        } else {
-            Owner::Known {
-                uid: raw.uid,
-                username: self.users.username(raw.uid),
-            }
+        to_socket(&self.users, file, raw)
+    }
+}
+
+/// Adds the helper's processes to the sockets' process lists (union by PID; the
+/// user's own observation wins for a PID present in both).
+fn merge(sockets: &mut [Socket], by_inode: &std::collections::HashMap<u64, Vec<Process>>) {
+    for socket in sockets {
+        let Some(extra) = socket.inode.and_then(|inode| by_inode.get(&inode)) else {
+            continue;
         };
-        Socket {
-            protocol: file.protocol(),
-            family: file.family(),
-            local: raw.local,
-            remote: raw.remote,
-            state: raw.state,
-            owner,
-            inode: (raw.inode != 0).then_some(raw.inode),
-            // Filled in after the process scan and detection.
-            processes: Processes::Unobserved,
-            findings: Vec::new(),
+        let mut list = match std::mem::replace(&mut socket.processes, Processes::Unobserved) {
+            Processes::Observed(list) => list,
+            Processes::Unobserved | Processes::NotAttributable => Vec::new(),
+        };
+        for process in extra {
+            if !list.iter().any(|p| p.pid == process.pid) {
+                list.push(process.clone());
+            }
         }
+        list.sort_by_key(|p| p.pid);
+        socket.processes = if list.is_empty() {
+            Processes::Unobserved
+        } else {
+            Processes::Observed(list)
+        };
+    }
+}
+
+/// System-wide process attribution for the network sockets in the kernel tables under
+/// `<proc_root>/net`: what the privileged helper reports (FR-004, ADR-0007). It reads
+/// the same tables and uses the same process scanner as [`Collector`]; with elevated
+/// read rights, it sees the processes of all users. Never fails as a whole: a table
+/// that cannot be read is reported in the scan's `failure`.
+pub fn system_processes(proc_root: &Path) -> SystemProcesses {
+    let mut wanted = HashSet::new();
+    let mut failures = Vec::new();
+    for file in SourceFile::ALL {
+        let path = proc_root.join("net").join(file.file_name());
+        match read_prefix(&path, MAX_TABLE_BYTES) {
+            Ok(prefix) => wanted.extend(
+                parse_table(&prefix.text, file.family())
+                    .sockets
+                    .iter()
+                    .filter(|raw| raw.inode != 0)
+                    .map(|raw| raw.inode),
+            ),
+            Err(ReadError::NotFound) if file.family() == IpFamily::V6 => {}
+            Err(err) => failures.push(format!("{}: {err}", file.file_name())),
+        }
+    }
+    let attribution = process::scan(&RealFs, proc_root, &wanted);
+    let mut scan = attribution.scan;
+    if !failures.is_empty() {
+        let tables = format!("cannot read socket tables ({})", failures.join(", "));
+        scan.failure = Some(match scan.failure {
+            Some(other) => format!("{tables}; {other}"),
+            None => tables,
+        });
+    }
+    SystemProcesses {
+        by_inode: attribution.by_inode,
+        scan,
+    }
+}
+
+fn to_socket(users: &UserDirectory, file: SourceFile, raw: RawSocket) -> Socket {
+    // Timewait minisockets (TIME_WAIT and orphaned FIN-WAIT-2) have no owner; the
+    // kernel reports UID 0 for them.
+    let owner = if raw.timewait {
+        Owner::Unknown
+    } else {
+        Owner::Known {
+            uid: raw.uid,
+            username: users.username(raw.uid),
+        }
+    };
+    Socket {
+        protocol: file.protocol(),
+        family: file.family(),
+        local: raw.local,
+        remote: raw.remote,
+        state: raw.state,
+        owner,
+        inode: (raw.inode != 0).then_some(raw.inode),
+        // Filled in after the process scan and detection.
+        processes: Processes::Unobserved,
+        findings: Vec::new(),
     }
 }
 
@@ -361,5 +445,98 @@ mod tests {
         assert_eq!(snapshot.sources[3].outcome, SourceOutcome::Absent);
         assert!(snapshot.has_failures());
         assert_eq!(snapshot.sockets.len(), 1);
+    }
+
+    fn helper_data(inode: u64, processes: Vec<Process>) -> SystemProcesses {
+        let mut system = SystemProcesses::default();
+        system.by_inode.insert(inode, processes);
+        system.scan.processes = 10;
+        system.scan.readable = 10;
+        system
+    }
+
+    fn process(pid: u32, name: &str, path: &str) -> Process {
+        Process {
+            pid,
+            name: name.into(),
+            exe: crate::model::Executable::Path {
+                path: path.into(),
+                deleted: false,
+            },
+        }
+    }
+
+    #[test]
+    fn helper_processes_fill_unknown_sockets_and_are_checked_by_detection() {
+        let dir = TempDir::new();
+        // LINE: TCP listener on 127.0.0.1:53 with inode 1; no process directories.
+        fs::write(net(&dir).join("tcp"), LINE).unwrap();
+        fs::write(net(&dir).join("udp"), "").unwrap();
+        let mut collector = Collector::with_paths(dir.path(), dir.path().join("passwd"));
+
+        let plain = collector.snapshot();
+        assert_eq!(plain.sockets[0].processes, Processes::Unobserved);
+        assert_eq!(plain.system_scan, None);
+
+        let system = helper_data(1, vec![process(77, "evil", "/tmp/evil")]);
+        let merged = collector.snapshot_with(|| Some(system.clone()));
+        assert_eq!(
+            merged.sockets[0].processes,
+            Processes::Observed(vec![process(77, "evil", "/tmp/evil")])
+        );
+        assert_eq!(merged.system_scan, Some(system.scan));
+        // DET-001 (executable in /tmp) now applies to the helper's process.
+        assert!(
+            merged.sockets[0]
+                .findings
+                .iter()
+                .any(|f| f.rule == crate::model::Rule::Det001)
+        );
+    }
+
+    #[test]
+    fn merge_keeps_own_observation_and_adds_other_pids_sorted() {
+        let mut sockets = vec![Socket {
+            protocol: Protocol::Tcp,
+            family: IpFamily::V4,
+            local: "127.0.0.1:1".parse().unwrap(),
+            remote: None,
+            state: crate::model::State::Listen,
+            owner: Owner::Unknown,
+            inode: Some(9),
+            processes: Processes::Observed(vec![process(20, "own", "/usr/bin/own")]),
+            findings: vec![],
+        }];
+        let mut by_inode = std::collections::HashMap::new();
+        by_inode.insert(
+            9,
+            vec![
+                process(5, "root", "/usr/sbin/root"),
+                process(20, "imposter", "/tmp/x"),
+            ],
+        );
+        merge(&mut sockets, &by_inode);
+        assert_eq!(
+            sockets[0].processes,
+            Processes::Observed(vec![
+                process(5, "root", "/usr/sbin/root"),
+                process(20, "own", "/usr/bin/own"),
+            ])
+        );
+    }
+
+    #[test]
+    fn system_processes_reports_unreadable_tables() {
+        let dir = TempDir::new();
+        fs::write(net(&dir).join("tcp"), LINE).unwrap();
+        // udp missing: a failure; tcp6/udp6 missing: IPv6 disabled, not a failure.
+        let system = system_processes(dir.path());
+        assert!(system.by_inode.is_empty());
+        let failure = system.scan.failure.unwrap();
+        assert!(failure.contains("udp: file not found"), "{failure}");
+        assert!(!failure.contains("tcp6"), "{failure}");
+
+        fs::write(net(&dir).join("udp"), "").unwrap();
+        assert_eq!(system_processes(dir.path()).scan.failure, None);
     }
 }

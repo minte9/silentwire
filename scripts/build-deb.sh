@@ -36,26 +36,35 @@ fi
 echo "==> Release build"
 # Remove build-machine paths (home directory, user name) from the binary.
 RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/build/silentwire" \
-    cargo build --release --locked -p silentwire
-# Count instead of `grep -q`: an early exit would break the pipe and, with pipefail,
-# turn a match into a false "not found".
-home_paths=$(strings target/release/silentwire | grep -cF "$HOME" || true)
-if [ "$home_paths" != "0" ]; then
-    echo "the binary still contains the home directory path" >&2
-    exit 1
-fi
+    cargo build --release --locked -p silentwire -p silentwire-helper
+for binary in silentwire silentwire-helper; do
+    # Count instead of `grep -q`: an early exit would break the pipe and, with
+    # pipefail, turn a match into a false "not found".
+    home_paths=$(strings "target/release/$binary" | grep -cF "$HOME" || true)
+    if [ "$home_paths" != "0" ]; then
+        echo "$binary still contains the home directory path" >&2
+        exit 1
+    fi
+done
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 root="$stage/$package"
 doc="$root/usr/share/doc/silentwire"
 install -d -m 0755 "$root/DEBIAN" "$root/usr/bin" "$root/usr/lib/silentwire" \
-    "$root/usr/share/applications" "$root/usr/share/icons/hicolor/scalable/apps" "$doc"
+    "$root/usr/share/applications" "$root/usr/share/icons/hicolor/scalable/apps" \
+    "$root/usr/share/polkit-1/actions" "$doc"
 
 echo "==> Files"
 install -m 0755 target/release/silentwire "$root/usr/lib/silentwire/silentwire"
 strip --strip-unneeded "$root/usr/lib/silentwire/silentwire"
 install -m 0755 packaging/silentwire-launcher.sh "$root/usr/bin/silentwire"
+# Show all processes (FR-004, ADR-0007): helper, wrapper (run by pkexec), policy.
+install -m 0755 target/release/silentwire-helper "$root/usr/lib/silentwire/silentwire-helper"
+strip --strip-unneeded "$root/usr/lib/silentwire/silentwire-helper"
+install -m 0755 packaging/silentwire-helper-start.sh "$root/usr/lib/silentwire/silentwire-helper-start"
+install -m 0644 packaging/org.silentwire.show-all-processes.policy \
+    "$root/usr/share/polkit-1/actions/org.silentwire.show-all-processes.policy"
 install -m 0644 packaging/silentwire.desktop "$root/usr/share/applications/silentwire.desktop"
 install -m 0644 packaging/silentwire.svg "$root/usr/share/icons/hicolor/scalable/apps/silentwire.svg"
 
@@ -73,7 +82,8 @@ dep5() { sed -e 's/\r$//' -e 's/^[[:space:]]*$/./' -e 's/^/ /' "$1"; }
     echo "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/"
     echo "Upstream-Name: silentwire"
     echo "Upstream-Contact: minte9 <noreply@localhost>"
-    echo "Comment: /usr/lib/silentwire/silentwire also embeds third-party Rust crates"
+    echo "Comment: /usr/lib/silentwire/silentwire-helper contains no third-party code."
+    echo " /usr/lib/silentwire/silentwire also embeds third-party Rust crates"
     echo " and three fonts from the egui crate epaint_default_fonts:"
     echo " Ubuntu-Light.ttf (Canonical Ltd., Ubuntu-font-1.0),"
     echo " Hack-Regular.ttf (Source Foundry and Bitstream, MIT and Bitstream-Vera),"
@@ -114,14 +124,15 @@ Version: $version
 Architecture: amd64
 Maintainer: minte9 <noreply@localhost>
 Installed-Size: $installed_kb
-Depends: libc6 (>= 2.30), libgcc-s1 | libgcc1, libgl1, libglx-mesa0 | libglx-vendor, libgl1-mesa-dri, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libxrandr2
+Depends: libc6 (>= 2.30), libgcc-s1 | libgcc1, libgl1, libglx-mesa0 | libglx-vendor, libgl1-mesa-dri, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libxrandr2, policykit-1, util-linux
 Section: net
 Priority: optional
 Description: Local network connection monitor
  SilentWire shows the computer's TCP and UDP connections, the users and
  processes behind them, and connections flagged for review with a
  plain-language explanation. It runs as the logged-in user, never blocks
- traffic and sends no data anywhere.
+ traffic and sends no data anywhere. On request, after an administrator
+ password, a small separate read-only helper shows the processes of all users.
 EOF
 chmod 0644 "$root/DEBIAN/control"
 
@@ -142,11 +153,14 @@ fi
 # Data archive: exactly the expected files, root-owned, no setuid/setgid bits.
 expected="./usr/bin/silentwire
 ./usr/lib/silentwire/silentwire
+./usr/lib/silentwire/silentwire-helper
+./usr/lib/silentwire/silentwire-helper-start
 ./usr/share/applications/silentwire.desktop
 ./usr/share/doc/silentwire/changelog.gz
 ./usr/share/doc/silentwire/copyright
 ./usr/share/doc/silentwire/third-party-licenses.txt.gz
-./usr/share/icons/hicolor/scalable/apps/silentwire.svg"
+./usr/share/icons/hicolor/scalable/apps/silentwire.svg
+./usr/share/polkit-1/actions/org.silentwire.show-all-processes.policy"
 actual=$(dpkg-deb --contents "$deb" | awk '$1 !~ /^d/ {print $6}' | sort)
 if [ "$actual" != "$expected" ]; then
     echo "unexpected package files:" >&2

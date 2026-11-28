@@ -13,13 +13,15 @@
 //! ```
 //!
 //! The library runs unprivileged (ADR-0001), executes no external commands and opens
-//! no network sockets (NFR-006).
+//! no network sockets (NFR-006). [`system_processes`] and [`helper_protocol`] are used
+//! by the separate privileged helper (FR-004, ADR-0007).
 
 #![forbid(unsafe_code)]
 
 mod collect;
 pub mod detect;
 pub mod filter;
+pub mod helper_protocol;
 mod model;
 mod owner;
 mod process;
@@ -28,8 +30,8 @@ mod procnet;
 mod testutil;
 pub mod text;
 
-pub use collect::Collector;
+pub use collect::{Collector, system_processes};
 pub use model::{
     Executable, Finding, IpFamily, Owner, Process, ProcessScan, Processes, Protocol, Rule,
-    Severity, Snapshot, Socket, SourceFile, SourceOutcome, SourceStatus, State,
+    Severity, Snapshot, Socket, SourceFile, SourceOutcome, SourceStatus, State, SystemProcesses,
 };

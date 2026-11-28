@@ -1,0 +1,21 @@
+[package]
+name = "silentwire-helper"
+description = "SilentWire privileged helper (FR-004, ADR-0007) and the window's client for it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "silentwire-helper"
+path = "src/main.rs"
+
+[dependencies]
+silentwire-core = { path = "../silentwire-core" }
+
+[lints]
+workspace = true

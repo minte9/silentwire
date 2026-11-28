@@ -12,18 +12,22 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use silentwire_core::{Collector, Snapshot};
+use silentwire_core::Snapshot;
 
+use crate::helper::{HelperCommand, HelperState};
 use crate::view::{self, Prepared};
 
-/// Something that produces snapshots; the real [`Collector`] or a test double.
+/// Something that produces snapshots; the application's
+/// [`LiveSource`](crate::helper::LiveSource) or a test double.
 pub trait SnapshotSource: Send + 'static {
     fn snapshot(&mut self) -> Snapshot;
-}
 
-impl SnapshotSource for Collector {
-    fn snapshot(&mut self) -> Snapshot {
-        Collector::snapshot(self)
+    /// Handles a "show all processes" request from the window (FR-004).
+    fn command(&mut self, _command: HelperCommand) {}
+
+    /// The helper's state, published with each snapshot.
+    fn helper_state(&self) -> HelperState {
+        HelperState::Off
     }
 }
 
@@ -32,6 +36,8 @@ impl SnapshotSource for Collector {
 pub struct Published {
     pub sequence: u64,
     pub prepared: Arc<Prepared>,
+    /// The helper's state after this snapshot (FR-004).
+    pub helper: HelperState,
 }
 
 type Slot = Arc<Mutex<Option<Published>>>;
@@ -39,20 +45,23 @@ type Slot = Arc<Mutex<Option<Published>>>;
 /// Handle to the running collector thread. Dropping it stops the thread.
 pub struct Worker {
     slot: Slot,
-    stop: Option<Sender<()>>,
+    /// Commands for the source; dropping the sender stops the thread.
+    commands: Option<Sender<HelperCommand>>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl Worker {
     /// Starts the thread. It takes the first snapshot immediately, then one every
-    /// `interval`, measured from the start of the previous snapshot.
+    /// `interval`, measured from the start of the previous snapshot. A command from
+    /// [`Worker::send`] is handed to the source and followed by an immediate snapshot,
+    /// so the window reflects it without waiting for the next interval.
     pub fn start(
         mut source: impl SnapshotSource,
         interval: Duration,
         notify: impl Fn() + Send + 'static,
     ) -> io::Result<Worker> {
         let slot: Slot = Arc::new(Mutex::new(None));
-        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let (command_tx, command_rx) = mpsc::channel::<HelperCommand>();
         let thread_slot = Arc::clone(&slot);
         let handle = std::thread::Builder::new()
             .name("silentwire-collector".into())
@@ -62,22 +71,35 @@ impl Worker {
                     let started = Instant::now();
                     let prepared = Arc::new(view::prepare(&source.snapshot()));
                     sequence += 1;
-                    *thread_slot.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(Published { sequence, prepared });
+                    let helper = source.helper_state();
+                    *thread_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Published {
+                        sequence,
+                        prepared,
+                        helper,
+                    });
                     notify();
                     let wait = interval.saturating_sub(started.elapsed());
-                    // A stop message or a dropped sender ends the loop immediately.
-                    match stop_rx.recv_timeout(wait) {
+                    // A dropped sender ends the loop immediately.
+                    match command_rx.recv_timeout(wait) {
                         Err(RecvTimeoutError::Timeout) => continue,
-                        Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+                        Ok(command) => source.command(command),
+                        Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
             })?;
         Ok(Worker {
             slot,
-            stop: Some(stop_tx),
+            commands: Some(command_tx),
             handle: Some(handle),
         })
+    }
+
+    /// Passes a "show all processes" command to the collector thread.
+    pub fn send(&self, command: HelperCommand) {
+        if let Some(commands) = &self.commands {
+            // If the thread has ended, the problem is already shown as stalled.
+            let _ = commands.send(command);
+        }
     }
 
     /// The most recent snapshot, if one has been published.
@@ -97,7 +119,7 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         // Dropping the sender wakes the thread; then wait for it to finish.
-        drop(self.stop.take());
+        drop(self.commands.take());
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -120,6 +142,7 @@ mod tests {
                 sockets: vec![],
                 sources: vec![],
                 process_scan: ProcessScan::default(),
+                system_scan: None,
             }
         }
     }
@@ -182,6 +205,7 @@ mod tests {
                 sockets: vec![],
                 sources: vec![],
                 process_scan: ProcessScan::default(),
+                system_scan: None,
             }
         }
     }
@@ -239,5 +263,46 @@ mod tests {
         let worker = Worker::start(Panicking, Duration::from_millis(10), || {}).unwrap();
         assert!(wait_until(Duration::from_secs(5), || !worker.is_running()));
         assert!(worker.latest().is_none());
+    }
+
+    #[test]
+    fn commands_reach_the_source_and_trigger_an_immediate_snapshot() {
+        struct Recording(Arc<Mutex<Vec<HelperCommand>>>, HelperState);
+        impl SnapshotSource for Recording {
+            fn snapshot(&mut self) -> Snapshot {
+                Snapshot {
+                    sockets: vec![],
+                    sources: vec![],
+                    process_scan: ProcessScan::default(),
+                    system_scan: None,
+                }
+            }
+            fn command(&mut self, command: HelperCommand) {
+                self.0.lock().unwrap().push(command);
+                self.1 = HelperState::Starting;
+            }
+            fn helper_state(&self) -> HelperState {
+                self.1.clone()
+            }
+        }
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let worker = Worker::start(
+            Recording(Arc::clone(&commands), HelperState::Off),
+            Duration::from_secs(3600),
+            || {},
+        )
+        .unwrap();
+        assert!(wait_until(Duration::from_secs(5), || worker
+            .latest()
+            .is_some()));
+        assert_eq!(worker.latest().unwrap().helper, HelperState::Off);
+        worker.send(HelperCommand::Start);
+        // Without the immediate snapshot, the state would appear after an hour.
+        assert!(wait_until(Duration::from_secs(5), || worker
+            .latest()
+            .is_some_and(
+                |p| p.sequence == 2 && p.helper == HelperState::Starting
+            )));
+        assert_eq!(*commands.lock().unwrap(), vec![HelperCommand::Start]);
     }
 }

@@ -21,6 +21,8 @@ step "6. Dependency policy"; cargo deny check
 step "7. Packaging files"
 desktop-file-validate packaging/silentwire.desktop
 sh -n packaging/silentwire-launcher.sh
+sh -n packaging/silentwire-helper-start.sh
+python3 -I -c 'import sys, xml.etree.ElementTree as E; E.parse(sys.argv[1])' packaging/org.silentwire.show-all-processes.policy
 bash -n scripts/build-deb.sh
 python3 -I scripts/third-party-licenses.py --self-test
 licences="$(mktemp)"

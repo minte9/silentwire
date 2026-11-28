@@ -286,16 +286,32 @@ fn process_hint(list: &[Process]) -> String {
 /// Status line for a snapshot.
 pub fn status(snapshot: &Snapshot) -> Status {
     let scan = &snapshot.process_scan;
-    let mut summary = format!(
-        "processes: {} of {} readable",
-        scan.readable, scan.processes
-    );
-    if scan.inaccessible > 0 {
-        summary.push_str(&format!(
-            "; connections of the other {} (other users or protected processes) show \"unknown\"",
-            scan.inaccessible
-        ));
-    }
+    let summary = match &snapshot.system_scan {
+        // FR-004: the helper's scan covers all users.
+        Some(system) => {
+            let mut summary = format!(
+                "processes: all users, {} of {} readable (administrator access active)",
+                system.readable, system.processes
+            );
+            if system.inaccessible > 0 {
+                summary.push_str(&format!("; {} still unreadable", system.inaccessible));
+            }
+            summary
+        }
+        None => {
+            let mut summary = format!(
+                "processes: {} of {} readable",
+                scan.readable, scan.processes
+            );
+            if scan.inaccessible > 0 {
+                summary.push_str(&format!(
+                    "; connections of the other {} (other users or protected processes) show \"unknown\"",
+                    scan.inaccessible
+                ));
+            }
+            summary
+        }
+    };
 
     let mut warnings = Vec::new();
     for source in &snapshot.sources {
@@ -314,6 +330,17 @@ pub fn status(snapshot: &Snapshot) -> Status {
     if let Some(failure) = &scan.failure {
         warnings.push(format!(
             "Warning: process scan incomplete: {}. Some processes may show \"unknown\".",
+            escape_text(failure)
+        ));
+    }
+    if let Some(failure) = snapshot
+        .system_scan
+        .as_ref()
+        .and_then(|s| s.failure.as_ref())
+    {
+        // Text from the helper: untrusted, escaped like all other collected text.
+        warnings.push(format!(
+            "Warning: the helper's process scan is incomplete: {}.",
             escape_text(failure)
         ));
     }
@@ -397,6 +424,7 @@ mod tests {
             sockets,
             sources: vec![],
             process_scan: ProcessScan::default(),
+            system_scan: None,
         }
     }
 
@@ -545,6 +573,37 @@ mod tests {
              connections of the other 325 (other users or protected processes) show \"unknown\""
         );
         assert!(s.warnings.is_empty());
+    }
+
+    #[test]
+    fn status_with_helper_reports_all_users_and_escapes_its_failure_text() {
+        let mut snap = snapshot(vec![]);
+        snap.process_scan = ProcessScan {
+            processes: 450,
+            readable: 125,
+            inaccessible: 325,
+            vanished: 0,
+            failure: None,
+        };
+        snap.system_scan = Some(ProcessScan {
+            processes: 452,
+            readable: 450,
+            inaccessible: 2,
+            vanished: 0,
+            failure: Some("tcp6: x\u{1b}[2J".into()),
+        });
+        let s = status(&snap);
+        assert_eq!(
+            s.summary,
+            "processes: all users, 450 of 452 readable (administrator access active); \
+             2 still unreadable"
+        );
+        assert_eq!(
+            s.warnings,
+            vec![
+                "Warning: the helper's process scan is incomplete: tcp6: x\\u{1b}[2J.".to_string()
+            ]
+        );
     }
 
     #[test]

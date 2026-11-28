@@ -6,6 +6,7 @@
 
 mod app;
 mod frame_stats;
+mod helper;
 mod privilege;
 mod view;
 mod worker;
@@ -51,5 +52,39 @@ mod packaging_tests {
         assert!(icon.contains("<svg"));
         let launcher = include_str!("../../../packaging/silentwire-launcher.sh");
         assert!(launcher.contains("exec /usr/lib/silentwire/silentwire \"$@\""));
+    }
+
+    /// The pieces of "show all processes" (FR-004) must name each other's installed
+    /// paths exactly: window → pkexec → policy → wrapper → helper.
+    #[test]
+    fn helper_paths_and_privileges_are_consistent() {
+        let policy = include_str!("../../../packaging/org.silentwire.show-all-processes.policy");
+        assert!(policy.contains(&format!(
+            "<annotate key=\"org.freedesktop.policykit.exec.path\">{}</annotate>",
+            crate::helper::WRAPPER
+        )));
+        assert!(policy.contains("<action id=\"org.silentwire.show-all-processes\">"));
+        // Password on every start (D58); never allowed without authentication.
+        assert_eq!(policy.matches("<allow_").count(), 3);
+        assert_eq!(policy.matches(">auth_admin</allow_").count(), 3);
+
+        let wrapper = include_str!("../../../packaging/silentwire-helper-start.sh");
+        assert!(wrapper.contains("exec /usr/bin/setpriv"));
+        assert!(wrapper.contains("--reuid=nobody --regid=nogroup --clear-groups"));
+        assert!(wrapper.contains("--no-new-privs"));
+        let caps = "-all,+dac_read_search,+sys_ptrace";
+        for set in ["--bounding-set", "--inh-caps", "--ambient-caps"] {
+            assert!(wrapper.contains(&format!("{set}={caps}")), "{set}");
+        }
+        assert!(
+            wrapper
+                .trim_end()
+                .ends_with("/usr/lib/silentwire/silentwire-helper")
+        );
+        assert!(
+            !wrapper.contains("$@") && !wrapper.contains("$1"),
+            "no arguments passed"
+        );
+        assert_eq!(crate::helper::PKEXEC, "/usr/bin/pkexec");
     }
 }

@@ -162,6 +162,31 @@ installations; the package adds `policykit-1` and `util-linux` to Depends.
 - Container processes remain invisible.
 - Development builds (`cargo run`) cannot use the helper.
 
+## 10. Implementation Notes
+
+- **Client location (deviation from §3 table):** the window's client is the library
+  part of the `silentwire-helper` crate (`silentwire_helper::client`), not a
+  `helper_client.rs` in the `silentwire` crate. Reason: the integration test can then
+  run the real helper program against the real client (`CARGO_BIN_EXE`), and
+  `silentwire-core` still executes no external programs. The window's `helper.rs`
+  holds the session state machine and the pkexec launch.
+- **Protocol details (refines §3 item 3):**
+  - the helper first sends `SWH1 READY <uid> <capeff>`; the window stops a helper
+    reporting UID 0 or capabilities beyond the two expected (defence against a failed
+    privilege drop);
+  - `BEGIN` carries the helper's scan statistics and a hex-encoded failure text;
+  - process lines are `P <inode> <pid> N<hex name> <U|F<hex>|D<hex>>`.
+- **Helper input:** it reads at most 2 bytes per request; anything but `S\n` ends it.
+- **Capabilities:** both `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE` (ADR-0007 §3).
+  The `setpriv` capability options were verified in a user namespace (`CapEff`,
+  `CapBnd`, `CapAmb` exactly `0x80004`, `NoNewPrivs 1`). The UID switch to `nobody`
+  needs real root and is in the installation checklist (DEVELOPMENT.md §5, check 9).
+- **Rough cost** (as the current user, so fewer processes readable than the real
+  helper): about 20 ms CPU per scan, 3 MB peak memory, about 4.5 KB of protocol
+  data per scan. The quick performance check with the real helper (decision 4)
+  needs the installed package and the password, so it runs with the Product Owner.
+- **Package:** 10 files (was 7); Depends gains `policykit-1` and `util-linux`.
+
 ## 9. Decisions Requiring Approval
 
 1. Approve **ADR-0007** (amends ADR-0001 and ADR-0005) and **FR-004**.

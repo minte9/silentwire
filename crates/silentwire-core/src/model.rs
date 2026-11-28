@@ -284,6 +284,16 @@ pub struct ProcessScan {
     pub failure: Option<String>,
 }
 
+/// Processes holding network sockets, as seen by one process scan: the input that a
+/// privileged helper provides to the collector (FR-004, ADR-0007).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SystemProcesses {
+    /// Socket inode → processes holding it, sorted by PID, without duplicates.
+    pub by_inode: std::collections::HashMap<u64, Vec<Process>>,
+    /// Statistics of that scan.
+    pub scan: ProcessScan,
+}
+
 /// A kernel socket table read by the collector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceFile {
@@ -377,6 +387,9 @@ pub struct Snapshot {
     pub sources: Vec<SourceStatus>,
     /// Statistics of the process scan.
     pub process_scan: ProcessScan,
+    /// Statistics of the privileged helper's scan, when its processes were merged in
+    /// (FR-004); `None` when only the user's own processes were scanned.
+    pub system_scan: Option<ProcessScan>,
 }
 
 impl Snapshot {
@@ -446,6 +459,7 @@ mod tests {
                 },
             }],
             process_scan: ProcessScan::default(),
+            system_scan: None,
         };
         assert!(!snapshot.has_failures());
         snapshot.process_scan.failure = Some("cannot list /proc".into());

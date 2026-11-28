@@ -123,7 +123,7 @@ milestone completion report.
 scripts/build-deb.sh                                       # checks, build, verification
 (cd target/deb && sha256sum -c silentwire_0.1.0_amd64.deb.sha256)   # expect: OK
 dpkg-deb -I target/deb/silentwire_0.1.0_amd64.deb         # control: no maintainer scripts
-dpkg-deb -c target/deb/silentwire_0.1.0_amd64.deb         # 7 files, all root/root
+dpkg-deb -c target/deb/silentwire_0.1.0_amd64.deb         # 10 files, all root/root
 ```
 
 ### 5.2 Install and use
@@ -140,6 +140,18 @@ sudo apt install ./target/deb/silentwire_0.1.0_amd64.deb
 | 4 | Installed files intact | `dpkg --verify silentwire` | No output |
 | 5 | No Mesa user lookup (D40) | `env -u XDG_CACHE_HOME strace -f -e trace=connect silentwire 2>&1 \| grep -c nscd` (close the window after a few seconds) | `0` |
 | 6 | No network sockets | `ss -tunap \| grep silentwire` while it runs | No output |
+
+**Show all processes (M7, FR-004).** Start SilentWire, then:
+
+| # | Check | Command or action | Expected |
+|---|---|---|---|
+| 7 | Cancel | Click "Show all processes…", then Cancel in the password dialog | "Administrator access was not granted; showing your own processes only." Nothing else changes |
+| 8 | Start | Click "Show all processes…", enter the administrator password | Within about 2 s: "Administrator access active"; status "processes: all users, …"; connections of root, mysql, avahi etc. show their process |
+| 9 | Helper identity | `H=$(pgrep -f 'silentwire-helper$'); ps -o user=,cmd= -p $H; grep -E '^(Uid\|CapEff\|CapBnd\|NoNewPrivs)' /proc/$H/status` | `nobody /usr/lib/silentwire/silentwire-helper`; `Uid: 65534` (four times); `CapEff` and `CapBnd` `0000000000080004`; `NoNewPrivs: 1` |
+| 10 | Window unprivileged | `grep -E '^(Uid\|CapEff)' /proc/$(pgrep -x silentwire)/status` | The user's UID; `CapEff: 0000000000000000` |
+| 11 | Helper has no sockets | `sudo ls -l /proc/$H/fd \| grep -c socket` | `0` |
+| 12 | Stop | Click Stop; then `pgrep -f 'silentwire-helper$'` | Status back to "processes: N of M readable"; no output (helper ended) |
+| 13 | Close window | Start the helper again, close the window; `pgrep -f 'silentwire-helper$'` | No output |
 
 ### 5.3 Remove
 

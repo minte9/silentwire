@@ -531,6 +531,7 @@ mod tests {
             sockets,
             sources: vec![],
             process_scan: ProcessScan::default(),
+            system_scan: None,
         }
     }
 

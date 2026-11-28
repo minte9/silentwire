@@ -164,6 +164,39 @@ reused across snapshots so the username cache persists.
   installed launcher `/usr/bin/silentwire` sets the standard default and so avoids it;
   starting `/usr/lib/silentwire/silentwire` directly does not.
 
+### 2.7 Show all processes: privileged helper (FR-004, ADR-0007)
+
+- **Helper** (`silentwire-helper` crate, program `/usr/lib/silentwire/silentwire-helper`):
+  answers each `S` request on standard input with one system-wide scan
+  (`silentwire_core::system_processes`: the same socket tables and process scanner as
+  the collector) and exits on end of input, on any other input or when its output
+  closes. No arguments, no network, no files written, no external commands, no
+  third-party crates. It refuses to work with user ID 0.
+- **Start:** on the user's click, the collector thread runs `/usr/bin/pkexec
+  /usr/lib/silentwire/silentwire-helper-start` (the only external program the window
+  executes). polkit asks for an administrator password every time (`auth_admin`,
+  action `org.silentwire.show-all-processes`). The wrapper runs `setpriv` to become
+  `nobody` with only `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE`, an otherwise empty
+  bounding set, no supplementary groups and `no_new_privs`, then the helper.
+- **Protocol** (`silentwire_core::helper_protocol`): text lines; names, paths and
+  failure texts hex-encoded; a start message with the helper's UID and capability
+  mask, which the window verifies (UID 0 or extra capabilities stop the helper);
+  sequence-numbered responses; limits on line length (32 KiB), entries (200,000) and
+  response size (32 MiB); 10 s timeout per request.
+- **Client** (`silentwire_helper::client`, used by the window's `helper.rs`): a reader
+  thread with bounded lines; non-blocking start polling, so the password dialog never
+  blocks collection. pkexec exit codes 126/127 mean "cancelled"/"not authorized".
+  Stopping closes the helper's input (the window cannot signal a process of another
+  user); the process is always reaped.
+- **Merge:** `Collector::snapshot_with` adds the helper's processes to each socket
+  (union by PID, the user's own observation wins) **before** detection, so DET-001,
+  DET-002 and DET-005 cover all users' processes. `Snapshot::system_scan` carries
+  the helper's statistics for the status line.
+- **UI:** "Show all processes…" button; "Waiting for administrator
+  authentication…" with Cancel; "Administrator access active" with Stop; messages
+  for cancellation and failures, after which the window shows the user's own
+  processes again.
+
 ## 3. Data Flow
 
 1. The collector thread takes a snapshot every 2 seconds (ADR-0004): sockets,
@@ -181,12 +214,17 @@ reused across snapshots so the username cache persists.
 | All sockets in the current network namespace, with owner UID | Yes |
 | Owner username (`/etc/passwd`) | Yes |
 | PID / process name / executable path for the user's own processes | Yes (except protected processes) |
-| PID / process name / executable path for other users' and system processes | No → shown as unknown; process-based detection rules do not apply |
+| PID / process name / executable path for other users' and system processes | No → shown as unknown; process-based detection rules do not apply. Available on request through the helper (§2.7, FR-004), after an administrator password |
 | Sockets in other network namespaces (e.g. containers) | No → not shown |
 
 ## 5. Security Design
 
-- No elevated privileges, no `setcap`, no root (ADR-0001).
+- The window never has elevated privileges, no `setcap`, no root (ADR-0001, D54).
+  Only the separate helper (§2.7) runs with two read capabilities, as `nobody`, only
+  after administrator authentication and only while the user wants it (ADR-0007).
+  Those capabilities would also let a compromised helper read any file and other
+  processes' memory; the helper is therefore minimal and takes no input besides a
+  one-byte request.
 - No network access of any kind: no telemetry, updates, DNS lookups or external data
   (PRODUCT.md §7, `docs/DECISIONS.md` D8). `deny.toml` bans network-client crates and
   GUI crates that would open URLs, use the clipboard, D-Bus or write state to disk.
@@ -211,7 +249,11 @@ reused across snapshots so the username cache persists.
 - The launcher sets `XDG_CACHE_HOME` to its standard default when unset, which stops
   Mesa's NSS user lookup (D40), and execs the binary with the user's privileges.
 - No maintainer scripts, services, capabilities or `setuid`. Dependencies are the
-  libraries the application loads at run time (`dlopen`), declared explicitly.
+  libraries the application loads at run time (`dlopen`), declared explicitly, plus
+  `policykit-1` (pkexec) and `util-linux` (setpriv) for the helper.
+- Helper files (M7, ADR-0007): `/usr/lib/silentwire/silentwire-helper` (0755, not
+  setuid), `/usr/lib/silentwire/silentwire-helper-start` (wrapper, 0755) and
+  `/usr/share/polkit-1/actions/org.silentwire.show-all-processes.policy` (0644).
 - The build removes build-machine paths from the binary (`--remap-path-prefix`), sets
   reproducible timestamps from the last commit, writes `DEBIAN/md5sums`, verifies the
   finished package against an allow-list (files, root ownership, no setuid, only
