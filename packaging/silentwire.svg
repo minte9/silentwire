@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>SilentWire</title>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#1f2a36"/>
+  <path d="M8 36 H20 L25 22 L32 46 L38 30 L42 36 H56" fill="none" stroke="#5fb3f0"
+        stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="48" cy="18" r="5" fill="#f0b45f"/>
+</svg>

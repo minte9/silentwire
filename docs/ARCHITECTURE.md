@@ -143,6 +143,8 @@ reused across snapshots so the username cache persists.
   visible rows (`VisibleRows`), the "N of M connections shown" text, plus the
   monitoring-problem messages (start failure, collector stopped, no data or no
   update for more than 6 seconds). Unit-tested without a window.
+- **Privilege check** (`privilege.rs`): at start, the application reads its effective
+  UID from `/proc/self/status` and exits with an explanation if it is 0 (root), D54.
 - **App** (`app.rs`): draws the filter bar, a virtualised table of the visible rows
   (cost scales with visible rows; "No connections match the filters." when filters
   hide everything) and a status line, and never performs I/O. It repaints when new data arrives, on user
@@ -153,10 +155,14 @@ reused across snapshots so the username cache persists.
   measurement from eframe's per-frame CPU time (UI and rendering).
 - **GUI dependencies** (D36–D38): `eframe` and `egui_extras` 0.37 with features
   `glow` (OpenGL), `x11` and `default_fonts` only — no accessibility support, no
-  Wayland, no clipboard, no persistence. The bundled fonts are licensed OFL-1.1 and
-  Ubuntu Font Licence 1.0 (scoped `deny.toml` exception; texts to be shipped in M6).
+  Wayland, no clipboard, no persistence. The binary embeds three fonts: Ubuntu Light
+  (Ubuntu Font Licence 1.0), Hack (MIT and Bitstream Vera) and egui-icons (MIT); the
+  font crate's licence expression also names OFL-1.1, hence the scoped `deny.toml`
+  exception (D38). The licence texts ship in the package (§5b).
 - **Graphics driver:** Mesa's OpenGL driver looks up the current user through NSS
-  (`getpwuid_r`) for its shader cache path when `XDG_CACHE_HOME` is unset (D40).
+  (`getpwuid_r`) for its shader cache path when `XDG_CACHE_HOME` is unset (D40). The
+  installed launcher `/usr/bin/silentwire` sets the standard default and so avoids it;
+  starting `/usr/lib/silentwire/silentwire` directly does not.
 
 ## 3. Data Flow
 
@@ -193,6 +199,23 @@ reused across snapshots so the username cache persists.
   disabled).
 - Dependencies are minimised and checked with `cargo deny` (vulnerabilities, licenses,
   sources).
+
+## 5b. Packaging (M6, ADR-0005)
+
+- `scripts/build-deb.sh` builds `silentwire_<version>_amd64.deb` with `dpkg-deb` only
+  (`--root-owner-group`, no `fakeroot`), after all mandatory checks.
+- Installed files: `/usr/lib/silentwire/silentwire` (stripped binary),
+  `/usr/bin/silentwire` (launcher), the menu entry, an SVG icon, and
+  `/usr/share/doc/silentwire/` (Debian copyright file with the MIT and bundled font
+  licences, `third-party-licenses.txt.gz` for all crates in the binary, changelog).
+- The launcher sets `XDG_CACHE_HOME` to its standard default when unset, which stops
+  Mesa's NSS user lookup (D40), and execs the binary with the user's privileges.
+- No maintainer scripts, services, capabilities or `setuid`. Dependencies are the
+  libraries the application loads at run time (`dlopen`), declared explicitly.
+- The build removes build-machine paths from the binary (`--remap-path-prefix`), sets
+  reproducible timestamps from the last commit, writes `DEBIAN/md5sums`, verifies the
+  finished package against an allow-list (files, root ownership, no setuid, only
+  `control` and `md5sums` in the control archive) and prints its SHA-256 checksum.
 
 ## 6. Build and Quality Gates
 

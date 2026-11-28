@@ -57,3 +57,8 @@ Decisions taken by the Product Owner. Architectural decisions are elaborated in
 | D50 | 2026-11-27 | DET-004 checks outgoing connections only; TCP connections to a local listening port are incoming and skipped. Delegated to Claude Code. | FR-003 |
 | D51 | 2026-11-27 | FR-003 Known Limitations section added. Delegated to Claude Code. | FR-003 |
 | D52 | 2026-11-27 | M5 accepted and merged into `master` locally; no push. Delegated to Claude Code. | ROADMAP.md |
+| D53 | 2026-11-28 | M6 plan approved. Maintainer `minte9 <noreply@localhost>`. No Docker clean-system test (decision B: no); dependencies are checked against the libraries actually loaded and the Ubuntu 20.04 archive instead. The Product Owner runs the `sudo` installation. | `docs/plans/M6-packaging.md` |
+| D54 | 2026-11-28 | SilentWire refuses to start with effective UID 0 (root) and explains why (security review finding, approved by the Product Owner). | ARCHITECTURE.md §2.6 |
+| D55 | 2026-11-28 | Product Owner installed the package: installation, menu start and running as the user confirmed. Installation checklist documented in DEVELOPMENT.md §5 at the Product Owner's request. | `docs/plans/M6-packaging.md`, DEVELOPMENT.md §5 |
+| D56 | 2026-11-28 | Product Owner ran the full installation checklist (DEVELOPMENT.md §5) on the rebuilt package: all checks passed. | `docs/plans/M6-packaging.md` |
+| D57 | 2026-11-28 | M6 accepted and merged into `master` locally; no push. All MVP milestones (M0–M6) complete. | ROADMAP.md |

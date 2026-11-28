@@ -7,8 +7,33 @@ activity with a plain-language explanation.
 SilentWire runs as a normal user, sends no data anywhere, and never blocks traffic.
 
 **Status:** early development. The desktop window shows live connections with their
-users and processes, with filtering and suspicious-activity detection; the installable
-package is not done yet.
+users and processes, with filtering and suspicious-activity detection, and installs as
+a Debian package.
+
+## Installing (Ubuntu 20.04 or later, amd64)
+
+Building needs the development setup described under "Building and Checking" below
+(Rust toolchain, `cargo-deny`, network access for its advisory check), plus
+`dpkg-deb` and `desktop-file-validate` (Ubuntu packages `dpkg` and
+`desktop-file-utils`).
+
+```bash
+scripts/build-deb.sh               # builds and verifies target/deb/silentwire_0.1.0_amd64.deb
+dpkg-deb -I target/deb/silentwire_0.1.0_amd64.deb      # review before installing:
+dpkg-deb -c target/deb/silentwire_0.1.0_amd64.deb      # package info and file list
+(cd target/deb && sha256sum -c silentwire_0.1.0_amd64.deb.sha256)  # unchanged since build
+sudo apt install ./target/deb/silentwire_0.1.0_amd64.deb
+```
+
+Start **SilentWire** from the application menu (or run `silentwire`). It runs as your
+user; installing only copies files (no install scripts, no services, no special
+permissions). Remove it with `sudo apt remove silentwire`. SilentWire itself stores
+no data; the system graphics driver may keep a shader cache in `~/.cache`. Licence
+texts are in `/usr/share/doc/silentwire/`. SilentWire refuses to start as root
+(`sudo silentwire`); it is designed to run as your normal user.
+
+The full installation checklist (verification, use, removal) is in
+`docs/DEVELOPMENT.md` §5.
 
 ## Running the Desktop Application (development)
 

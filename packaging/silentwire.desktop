@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SilentWire
+GenericName=Network Connection Monitor
+Comment=See which applications use the network, and connections flagged for review
+Exec=silentwire
+Icon=silentwire
+Terminal=false
+Categories=Network;Monitor;
+Keywords=network;connections;sockets;security;monitor;
+StartupNotify=true
