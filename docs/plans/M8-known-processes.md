@@ -72,6 +72,7 @@ pub enum Recognition {
     NameOnly(&'static KnownProcess),       // path or file identity unknown
     Replaced(&'static KnownProcess),       // file deleted while running
     DifferentFile(&'static KnownProcess),  // e.g. a container's own copy
+    NotComparable(&'static KnownProcess),  // expected file unreadable here
     UnexpectedPath { entry: &'static KnownProcess, path: Arc<str> }, // exe differs
 }
 
