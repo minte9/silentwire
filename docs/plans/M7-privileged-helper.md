@@ -221,6 +221,18 @@ installations; the package adds `policykit-1` and `util-linux` to Depends.
   `strace` checks in DEVELOPMENT.md §5 check 11 (needs `sudo`, run by the Product
   Owner).
 
+### Product Owner installation (2026-11-28)
+
+Package `bab21051…2702` (commit `285531b`), installed by the Product Owner, helper
+started with the administrator password. Verified from `/proc` without privileges:
+
+- Check 9: helper `/usr/lib/silentwire/silentwire-helper` runs as `nobody`, `Uid`
+  65534 four times; `CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb` all exactly
+  `0000000000080004`; `NoNewPrivs: 1`. The privilege drop through `setpriv` works as
+  designed (the last unverified assumption).
+- Check 10: window `Uid` 1001, `CapPrm`/`CapEff` 0.
+- The installed wrapper is identical to `packaging/silentwire-helper-start.sh`.
+
 ## 9. Decisions Requiring Approval
 
 1. Approve **ADR-0007** (amends ADR-0001 and ADR-0005) and **FR-004**.

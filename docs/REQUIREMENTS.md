@@ -148,7 +148,7 @@ As an Ubuntu user, I want potentially suspicious network activity to be highligh
 
 ### Data Collected for Detection
 
-- For each observable process, the path of its executable (`/proc/<pid>/exe`), including whether the file was deleted. Like file descriptors, it is readable only for the current user's non-protected processes; otherwise it is unknown and DET-001/DET-002 do not apply.
+- For each observable process, the path of its executable (`/proc/<pid>/exe`), including whether the file was deleted. Like file descriptors, it is readable only for the current user's non-protected processes (unless Show all processes is active, FR-004); otherwise it is unknown and DET-001/DET-002 do not apply.
 
 ### Rules
 
@@ -171,7 +171,7 @@ Common-ports list (DET-004): 22, 53, 80, 443, 853, 993, 995, 465, 587, 123, 5353
 ### Known Limitations
 
 - The rules are simple heuristics. A connection without a flag is not necessarily safe, and software designed to avoid detection can do so (for example by running through an interpreter or the dynamic loader, from another user-writable directory, splitting connections across processes, or relaying through a local proxy).
-- DET-001, DET-002 and DET-005 only see observable processes (the current user's non-protected processes).
+- DET-001, DET-002 and DET-005 only see observable processes (the current user's non-protected processes, unless Show all processes is active, FR-004).
 - DET-002 cannot distinguish a deleted file from a file whose name ends in " (deleted)", and it also fires for long-running programs whose file was replaced by a package upgrade.
 - DET-003 does not know firewall rules; a flagged listener may still be blocked.
 - DET-005 also counts connections accepted by a local server (incoming).
