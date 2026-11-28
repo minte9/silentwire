@@ -7,7 +7,7 @@ SilentWire is a local-first Ubuntu desktop network security monitoring applicati
 ## Technology Stack
 
 - Rust (all components)
-- Native Rust GUI: egui/eframe (accepted, conditional on Ubuntu 20.04 compatibility validation; see `docs/adr/0003-ui-toolkit-egui.md`)
+- Native Rust GUI: egui/eframe (accepted after the Ubuntu 20.04 compatibility spike, D26; see `docs/adr/0003-ui-toolkit-egui.md`)
 - Target platform: Ubuntu 20.04 LTS and later, amd64
 - SQLite: deferred until a requirement needs persistence
 
