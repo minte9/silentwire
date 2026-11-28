@@ -103,13 +103,16 @@ pub struct HelperProcess {
 }
 
 impl HelperProcess {
-    /// Starts `command` with piped standard input and output. Standard error is
-    /// inherited (pkexec and helper diagnostics go to the window's terminal, if any).
+    /// Starts `command` with piped standard input and output, and standard error
+    /// connected to `/dev/null`. Standard error is deliberately not inherited: a window
+    /// started from the desktop menu has its output connected to the system log
+    /// socket, which the privileged helper must not hold. Exit codes carry what the
+    /// window needs to know.
     pub fn spawn(mut command: Command) -> Result<HelperProcess, HelperError> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::null())
             .spawn()
             .map_err(|e| HelperError::Spawn(e.kind()))?;
         let (stdin, stdout) = match (child.stdin.take(), child.stdout.take()) {
@@ -447,5 +450,14 @@ mod tests {
             helper.request(Duration::from_secs(5)),
             Err(HelperError::Exited(Some(5)))
         ));
+    }
+
+    #[test]
+    fn the_helper_inherits_no_error_output() {
+        // The script announces itself only if its standard error is /dev/null.
+        let mut helper = fake(&format!(
+            "[ \"$(readlink /proc/$$/fd/2)\" = /dev/null ] || exit 9; {READY}; sleep 5"
+        ));
+        assert!(matches!(wait_ready(&mut helper), Ok(Some(_))));
     }
 }

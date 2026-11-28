@@ -247,6 +247,13 @@ is active. NFR-004 (≤150 MB per process): **pass**. Possible reduction if need
 skip the window's own process scan while the helper is active (both scan the same
 processes; architecture review suggestion, not done).
 
+**Check 11 (first run) found one socket in the helper:** the window's standard error,
+inherited by the helper. A window started from the GNOME menu has standard output and
+error connected to the system log (journald, a local Unix stream socket, inode
+1084422 here; not in any TCP/UDP table). Not a network socket, never written by the
+helper, but an unneeded inherited descriptor. Fixed: the helper's standard error is
+now `/dev/null` (test `the_helper_inherits_no_error_output`).
+
 ## 9. Decisions Requiring Approval
 
 1. Approve **ADR-0007** (amends ADR-0001 and ADR-0005) and **FR-004**.

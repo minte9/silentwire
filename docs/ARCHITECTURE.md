@@ -200,7 +200,9 @@ reused across snapshots so the username cache persists.
   dumps; it exits with code 70 if its programs are missing.
 - **Client** (`silentwire_helper::client`, used by the window's `helper.rs`): a reader
   thread with bounded lines; non-blocking start polling, so the password dialog never
-  blocks collection. pkexec exit code 126 means "cancelled"; 127 is ambiguous
+  blocks collection. The helper's standard error is `/dev/null`, so it inherits no
+  descriptor of the window (a menu-started window's output is the system log
+  socket). pkexec exit code 126 means "cancelled"; 127 is ambiguous
   (not authorized, no authentication agent, or a failed privilege change) and is
   reported as such. Stopping closes the helper's input (the window cannot signal a
   process of another user); before the start message it also kills pkexec, which
