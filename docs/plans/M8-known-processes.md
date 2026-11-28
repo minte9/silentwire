@@ -1,6 +1,6 @@
 # M8 — Known Processes: Implementation Plan
 
-**Status:** Approved (2026-11-28, D63: list as proposed; NFR re-measurement skipped; `.deb` 0.2.0)
+**Status:** Implemented and accepted (2026-11-28, D68). Approved (2026-11-28, D63: list as proposed; NFR re-measurement skipped; `.deb` 0.2.0)
 **Requirements:** FR-005 (approved, D62, D63)
 **Architecture:** data and matching in `silentwire-core`, display in `silentwire`
 (`view.rs`); after the reviews (D66, D67) the process scan also records the identity
