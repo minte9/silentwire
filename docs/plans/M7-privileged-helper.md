@@ -1,6 +1,6 @@
 # M7 — Show All Processes (On-Demand Privileged Helper): Implementation Plan
 
-**Status:** Approved (2026-11-28, D58: action ID `org.silentwire.show-all-processes`; `auth_admin`; quick performance check)
+**Status:** Implemented; awaiting acceptance. Approved (2026-11-28, D58: action ID `org.silentwire.show-all-processes`; `auth_admin`; quick performance check)
 **Requirements:** FR-004; NFR-003, NFR-004, NFR-006 re-verified with the helper
 active
 **Architecture:** ADR-0007 (accepted), amending ADR-0001 and ADR-0005
@@ -253,6 +253,20 @@ error connected to the system log (journald, a local Unix stream socket, inode
 1084422 here; not in any TCP/UDP table). Not a network socket, never written by the
 helper, but an unneeded inherited descriptor. Fixed: the helper's standard error is
 now `/dev/null` (test `the_helper_inherits_no_error_output`).
+
+**Final installation checklist run (2026-11-28)**, package `f820f50a…afb0` (commit
+`ccf9113`), reinstalled with `apt install --reinstall` (same version):
+
+- Check 11: helper descriptors `0` pipe, `1` pipe, `2` `/dev/null`; no socket;
+  `strace` for 20 s showed no `socket`, `connect`, `sendto` and no file opened for
+  writing.
+- Checks 9 and 10 repeated on this build: unchanged (helper `nobody`, exactly
+  `0x80004` in all sets, `NoNewPrivs 1`; window without capabilities).
+- Checks 7, 12, 13, 14 (Product Owner): "all fine": cancel in the dialog, Stop,
+  closing the window ends the helper (confirmed: no helper process afterwards),
+  Cancel in the window closes the password dialog.
+- Check 8 (start, all users shown): done by the Product Owner before the
+  measurements.
 
 ## 9. Decisions Requiring Approval
 
