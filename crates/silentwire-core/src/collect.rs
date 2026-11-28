@@ -458,6 +458,7 @@ mod tests {
         Process {
             pid,
             name: name.into(),
+            exe_file: None,
             exe: crate::model::Executable::Path {
                 path: path.into(),
                 deleted: false,

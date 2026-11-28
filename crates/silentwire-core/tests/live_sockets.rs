@@ -262,11 +262,23 @@ fn exe_of(pid: u32) -> silentwire_core::Executable {
     }
 }
 
+/// Identity of the file a path refers to, computed independently of the library.
+fn file_id(path: &str) -> Option<silentwire_core::FileId> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| silentwire_core::FileId {
+            dev: m.dev(),
+            ino: m.ino(),
+        })
+}
+
 fn my_process() -> silentwire_core::Process {
     let name = std::fs::read_to_string("/proc/self/comm").unwrap();
     silentwire_core::Process {
         pid: std::process::id(),
         name: name.trim_end_matches('\n').to_string(),
+        exe_file: None, // the test binary is not a known program (FR-005)
         exe: exe_of(std::process::id()),
     }
 }
@@ -342,6 +354,7 @@ fn socket_shared_with_child_process_is_listed_once_with_both_processes() {
         silentwire_core::Process {
             pid: child_pid,
             name: "sleep".to_string(),
+            exe_file: None, // `sleep` is not a known program
             exe: child_exe,
         },
     ];
@@ -349,6 +362,109 @@ fn socket_shared_with_child_process_is_listed_once_with_both_processes() {
     assert_eq!(
         found[0].processes,
         silentwire_core::Processes::Observed(expected)
+    );
+}
+
+/// FR-005 (D66): a copy of `sleep` mounted over a known program's path inside an
+/// unprivileged user and mount namespace (as any user can do on Ubuntu 20.04) shows
+/// the known name and path, but its file identity differs from the system file, so
+/// it is not verified. The identity is read with `stat` on `/proc/<pid>/exe`, which
+/// reaches the running file itself.
+#[test]
+fn file_mounted_over_a_known_program_is_not_verified() {
+    use std::os::fd::OwnedFd;
+    use std::process::{Command, Stdio};
+
+    // A known program's path that exists here as a regular file (not a link).
+    let candidates = [
+        "/usr/sbin/cupsd",
+        "/usr/sbin/avahi-daemon",
+        "/usr/sbin/NetworkManager",
+        "/usr/sbin/sshd",
+        "/usr/bin/gnome-shell",
+        "/lib/systemd/systemd-resolved",
+        "/usr/lib/systemd/systemd-resolved",
+    ];
+    let Some(target) = candidates.into_iter().find(|p| {
+        std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
+            && std::fs::canonicalize(p).is_ok_and(|c| c.as_os_str() == *p)
+    }) else {
+        eprintln!("skipping: no known program installed here");
+        return;
+    };
+    let name = target.rsplit('/').next().unwrap();
+    let comm: String = name.chars().take(15).collect();
+    let sleep = std::fs::canonicalize("/bin/sleep").unwrap();
+    let dir = std::env::temp_dir().join(format!("silentwire-identity-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join("sleep");
+    std::fs::copy(&sleep, &copy).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let shared: OwnedFd = listener.try_clone().unwrap().into();
+    let script = format!(
+        "mount --bind '{}' '{target}' && exec '{target}' 30",
+        copy.display()
+    );
+    let spawned = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--mount", "sh", "-c", &script])
+        .stdin(Stdio::from(shared))
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(child) = spawned else {
+        let _ = std::fs::remove_dir_all(&dir);
+        eprintln!("skipping: unshare not available");
+        return;
+    };
+    let child = ChildGuard(child);
+    let child_pid = child.0.id();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let now = std::fs::read_to_string(format!("/proc/{child_pid}/comm")).unwrap_or_default();
+        if now.trim_end_matches('\n') == comm {
+            break;
+        }
+        if Instant::now() > deadline {
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!("skipping: unprivileged user and mount namespaces are not available");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let snapshot = Collector::new().snapshot();
+    drop(child);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let found = find(&snapshot, Protocol::Tcp, addr, None);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let silentwire_core::Processes::Observed(processes) = &found[0].processes else {
+        panic!("processes expected: {found:?}");
+    };
+    let theirs = processes.iter().find(|p| p.pid == child_pid);
+    let theirs = theirs.unwrap_or_else(|| panic!("child not attributed: {processes:?}"));
+    // Name and path text are the known program's ...
+    assert_eq!(theirs.name, comm);
+    assert_eq!(
+        theirs.exe,
+        silentwire_core::Executable::Path {
+            path: target.into(),
+            deleted: false
+        }
+    );
+    // ... but the running file is the copy, not the system file ...
+    let running = theirs.exe_file.expect("identity readable for own process");
+    assert_ne!(Some(running), file_id(target));
+    // ... so the description is not verified.
+    let recognition =
+        silentwire_core::known::recognize(theirs, &mut silentwire_core::known::FileIds::new());
+    assert!(
+        matches!(
+            recognition,
+            Some(silentwire_core::known::Recognition::DifferentFile(_))
+        ),
+        "{recognition:?}"
     );
 }
 

@@ -256,11 +256,13 @@ mod tests {
             Process {
                 pid: 200,
                 name: "server".into(),
+                exe_file: None,
                 exe: silentwire_core::Executable::Unknown,
             },
             Process {
                 pid: 201,
                 name: "Web Content,x".into(),
+                exe_file: None,
                 exe: silentwire_core::Executable::Unknown,
             },
         ]);
@@ -271,6 +273,7 @@ mod tests {
         let spoof = Processes::Observed(vec![Process {
             pid: 4321,
             name: "sshd/1".into(),
+            exe_file: None,
             exe: silentwire_core::Executable::Unknown,
         }]);
         assert_eq!(processes_field(&spoof), "sshd\\u{2f}1/4321");

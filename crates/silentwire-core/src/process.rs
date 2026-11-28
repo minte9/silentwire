@@ -7,16 +7,23 @@
 //!
 //! PID reuse is guarded by reading the process start time before and after its file
 //! descriptors; if it changed, the results for that PID are discarded.
+//!
+//! For processes holding a wanted socket, the executable link is read inside that
+//! guard too, and for executables at an expected path of a known program (FR-005)
+//! also the identity of the running file (`stat` of `exe`). Both are optional: an
+//! unreadable value is left unknown.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::model::{Executable, Process, ProcessScan};
+use crate::known;
+use crate::model::{Executable, FileId, Process, ProcessScan};
 
 /// Upper bound for small `/proc` files (`stat`, `comm`).
 const MAX_SMALL_FILE_BYTES: u64 = 4096;
@@ -38,6 +45,8 @@ pub(crate) trait ProcFs {
     fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
     /// Contents of a small text file, bounded in size.
     fn read_small(&self, path: &Path) -> io::Result<String>;
+    /// Device and inode of the file `path` refers to, following links.
+    fn file_id(&self, path: &Path) -> io::Result<FileId>;
 }
 
 /// The real file system.
@@ -61,6 +70,14 @@ impl ProcFs for RealFs {
             .read_to_end(&mut bytes)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
+
+    fn file_id(&self, path: &Path) -> io::Result<FileId> {
+        let meta = fs::metadata(path)?;
+        Ok(FileId {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
 }
 
 /// Result of a process scan.
@@ -78,6 +95,7 @@ enum PidOutcome {
         inodes: Vec<u64>,
         name: String,
         exe: Executable,
+        exe_file: Option<FileId>,
     },
     Inaccessible,
     Vanished,
@@ -167,13 +185,19 @@ fn scan_queue(
         let pid = *pid;
         out.scan.processes += 1;
         match scan_pid(fs, &proc_root.join(entry), wanted) {
-            PidOutcome::Read { inodes, name, exe } => {
+            PidOutcome::Read {
+                inodes,
+                name,
+                exe,
+                exe_file,
+            } => {
                 out.scan.readable += 1;
                 for inode in inodes {
                     out.by_inode.entry(inode).or_default().push(Process {
                         pid,
                         name: name.clone(),
                         exe: exe.clone(),
+                        exe_file,
                     });
                 }
             }
@@ -220,23 +244,47 @@ fn try_scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> io::Resu
             inodes.push(inode);
         }
     }
-    let (name, exe) = if inodes.is_empty() {
-        (String::new(), Executable::Unknown)
+    let (name, exe, exe_file) = if inodes.is_empty() {
+        (String::new(), Executable::Unknown, None)
     } else {
         let comm = fs.read_small(&dir.join("comm"))?;
         // The executable link is optional information: an unreadable link (e.g. a
         // protected process) leaves it unknown and does not affect attribution.
-        let exe = fs
-            .read_link(&dir.join("exe"))
-            .map(|target| parse_exe_link(target.as_os_str().as_bytes()))
-            .unwrap_or(Executable::Unknown);
-        (comm.strip_suffix('\n').unwrap_or(&comm).to_string(), exe)
+        let exe_link = dir.join("exe");
+        let target = fs.read_link(&exe_link).ok();
+        let exe = target.as_ref().map_or(Executable::Unknown, |t| {
+            parse_exe_link(t.as_os_str().as_bytes())
+        });
+        let exe_file = match &exe {
+            // Only for paths of known programs (FR-005): `stat` follows the link to
+            // the running file itself, also in another mount namespace, and so asks
+            // the file's file system. Expected paths are root-owned local
+            // directories; other programs (e.g. on a hung network or FUSE mount)
+            // are never asked.
+            Executable::Path { path, .. } if known::is_expected_path(path) => fs
+                .file_id(&exe_link)
+                .ok()
+                // An exec between the two link reads would pair the identity of one
+                // program with the path of another: discard it then.
+                .filter(|_| fs.read_link(&exe_link).ok() == target),
+            _ => None,
+        };
+        (
+            comm.strip_suffix('\n').unwrap_or(&comm).to_string(),
+            exe,
+            exe_file,
+        )
     };
     // If the start time changed, the PID now belongs to a different process.
     if start_time(fs, dir)? != started {
         return Ok(PidOutcome::Vanished);
     }
-    Ok(PidOutcome::Read { inodes, name, exe })
+    Ok(PidOutcome::Read {
+        inodes,
+        name,
+        exe,
+        exe_file,
+    })
 }
 
 /// Interprets the target of `/proc/<pid>/exe`, as raw bytes. The kernel appends
@@ -356,6 +404,7 @@ mod tests {
         dirs: HashMap<PathBuf, Vec<OsString>>,
         links: HashMap<PathBuf, PathBuf>,
         files: HashMap<PathBuf, Mutex<Vec<String>>>,
+        file_ids: HashMap<PathBuf, FileId>,
         /// Errors returned on every access of a path.
         errors: HashMap<PathBuf, io::ErrorKind>,
         /// Error returned only on the n-th (1-based) access of a path, as a raw OS
@@ -444,6 +493,13 @@ mod tests {
                 values.first().cloned().unwrap_or_default()
             })
         }
+        fn file_id(&self, path: &Path) -> io::Result<FileId> {
+            self.check(path)?;
+            self.file_ids
+                .get(path)
+                .copied()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        }
     }
 
     fn wanted(inodes: &[u64]) -> HashSet<u64> {
@@ -455,6 +511,7 @@ mod tests {
             pid,
             name: name.to_string(),
             exe: crate::model::Executable::Unknown,
+            exe_file: None,
         }
     }
 
@@ -559,8 +616,16 @@ mod tests {
     fn links_and_name_are_read_between_the_two_start_time_reads() {
         let mut fs = FakeFs::default();
         fs.process(5, "app", &["socket:[10]", "pipe:[1]"]);
+        fs.links.insert(
+            PathBuf::from("/proc/5/exe"),
+            PathBuf::from("/usr/sbin/sshd"),
+        );
+        fs.file_ids
+            .insert(PathBuf::from("/proc/5/exe"), FileId { dev: 1, ino: 2 });
         let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
-        assert_eq!(result.by_inode.get(&10), Some(&vec![proc(5, "app")]));
+        let found = &result.by_inode[&10];
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].exe_file, Some(FileId { dev: 1, ino: 2 }));
 
         let log = fs.log.lock().unwrap();
         let positions = |suffix: &str| -> Vec<usize> {
@@ -577,8 +642,10 @@ mod tests {
             assert!(inside(i), "comm read outside the guard: {log:?}");
         }
         let exe_reads = positions("exe");
-        assert_eq!(exe_reads.len(), 1, "exe link read once: {log:?}");
-        assert!(inside(exe_reads[0]), "exe read outside the guard: {log:?}");
+        assert_eq!(exe_reads.len(), 3, "link, file, link again: {log:?}");
+        for i in exe_reads {
+            assert!(inside(i), "exe read outside the guard: {log:?}");
+        }
         let links: Vec<usize> = log
             .iter()
             .enumerate()
@@ -730,6 +797,53 @@ mod tests {
         let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
         assert_eq!(result.scan.readable, 1, "attribution unaffected");
         assert_eq!(result.by_inode[&10][0].exe, Executable::Unknown);
+    }
+
+    #[test]
+    fn executable_file_identity_is_collected_only_for_expected_paths() {
+        let mut fs = FakeFs::default();
+        let id = FileId { dev: 2049, ino: 77 };
+        for (pid, inode, exe) in [
+            (5, 10, "/usr/sbin/sshd"),   // expected: identity read
+            (6, 20, "/usr/sbin/sshd"),   // expected but unreadable
+            (7, 30, "/home/u/mnt/tool"), // not expected: never asked
+        ] {
+            fs.process(pid, "app", &[&format!("socket:[{inode}]")]);
+            let link = PathBuf::from(format!("/proc/{pid}/exe"));
+            fs.links.insert(link.clone(), PathBuf::from(exe));
+            fs.file_ids.insert(link, id);
+        }
+        fs.fail_on("/proc/6/exe", 2, 13); // EACCES on the stat
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10, 20, 30]));
+        assert_eq!(result.scan.readable, 3, "attribution unaffected");
+        assert_eq!(result.by_inode[&10][0].exe_file, Some(id));
+        assert_eq!(result.by_inode[&20][0].exe_file, None);
+        assert_eq!(result.by_inode[&30][0].exe_file, None);
+        let log = fs.log.lock().unwrap();
+        let asked = log
+            .iter()
+            .filter(|p| *p == Path::new("/proc/7/exe"))
+            .count();
+        assert_eq!(
+            asked, 1,
+            "only the link of an unexpected path is read: {log:?}"
+        );
+    }
+
+    #[test]
+    fn identity_is_discarded_if_the_program_changed_between_link_reads() {
+        let mut fs = FakeFs::default();
+        fs.process(5, "sshd", &["socket:[10]"]);
+        fs.links.insert(
+            PathBuf::from("/proc/5/exe"),
+            PathBuf::from("/usr/sbin/sshd"),
+        );
+        fs.file_ids
+            .insert(PathBuf::from("/proc/5/exe"), FileId { dev: 1, ino: 2 });
+        fs.fail_on("/proc/5/exe", 3, 13); // the second link read fails
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        assert_eq!(result.scan.readable, 1);
+        assert_eq!(result.by_inode[&10][0].exe_file, None);
     }
 
     #[test]

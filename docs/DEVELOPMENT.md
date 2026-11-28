@@ -121,18 +121,18 @@ milestone completion report.
 
 ```bash
 scripts/build-deb.sh                                       # checks, build, verification
-(cd target/deb && sha256sum -c silentwire_0.1.0_amd64.deb.sha256)   # expect: OK
-dpkg-deb -I target/deb/silentwire_0.1.0_amd64.deb         # control: no maintainer scripts
-dpkg-deb -c target/deb/silentwire_0.1.0_amd64.deb         # 10 files, all root/root
+(cd target/deb && sha256sum -c silentwire_0.2.0_amd64.deb.sha256)   # expect: OK
+dpkg-deb -I target/deb/silentwire_0.2.0_amd64.deb         # control: no maintainer scripts
+dpkg-deb -c target/deb/silentwire_0.2.0_amd64.deb         # 10 files, all root/root
 ```
 
 ### 5.2 Install and use
 
 ```bash
-sudo apt install ./target/deb/silentwire_0.1.0_amd64.deb
-# A rebuilt package with the same version (all test builds are 0.1.0) is skipped by
+sudo apt install ./target/deb/silentwire_0.2.0_amd64.deb
+# A rebuilt package with the same version (test builds keep the version) is skipped by
 # apt ("already the newest version"); close SilentWire, then force it:
-sudo apt install --reinstall ./target/deb/silentwire_0.1.0_amd64.deb
+sudo apt install --reinstall ./target/deb/silentwire_0.2.0_amd64.deb
 dpkg --verify silentwire && echo "installed files match the package"
 ```
 

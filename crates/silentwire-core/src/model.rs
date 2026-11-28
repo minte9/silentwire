@@ -252,6 +252,19 @@ pub struct Process {
     pub name: String,
     /// The executable file (DET-001/DET-002).
     pub exe: Executable,
+    /// Identity of the running executable file (`stat` of `/proc/<pid>/exe`, which
+    /// works across mount namespaces), so FR-005 can check that it is the very file
+    /// found at the expected path on this system. `None` if not readable.
+    pub exe_file: Option<FileId>,
+}
+
+/// Identity of a file: device and inode number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileId {
+    /// Device number (`st_dev`).
+    pub dev: u64,
+    /// Inode number (`st_ino`).
+    pub ino: u64,
 }
 
 /// Which processes hold a socket (FR-001: zero, one or multiple; never duplicated).

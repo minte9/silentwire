@@ -22,6 +22,7 @@ mod collect;
 pub mod detect;
 pub mod filter;
 pub mod helper_protocol;
+pub mod known;
 mod model;
 mod owner;
 mod process;
@@ -32,6 +33,6 @@ pub mod text;
 
 pub use collect::{Collector, system_processes};
 pub use model::{
-    Executable, Finding, IpFamily, Owner, Process, ProcessScan, Processes, Protocol, Rule,
+    Executable, FileId, Finding, IpFamily, Owner, Process, ProcessScan, Processes, Protocol, Rule,
     Severity, Snapshot, Socket, SourceFile, SourceOutcome, SourceStatus, State, SystemProcesses,
 };

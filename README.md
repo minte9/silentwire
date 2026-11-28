@@ -18,11 +18,11 @@ Building needs the development setup described under "Building and Checking" bel
 `desktop-file-utils`).
 
 ```bash
-scripts/build-deb.sh               # builds and verifies target/deb/silentwire_0.1.0_amd64.deb
-dpkg-deb -I target/deb/silentwire_0.1.0_amd64.deb      # review before installing:
-dpkg-deb -c target/deb/silentwire_0.1.0_amd64.deb      # package info and file list
-(cd target/deb && sha256sum -c silentwire_0.1.0_amd64.deb.sha256)  # unchanged since build
-sudo apt install ./target/deb/silentwire_0.1.0_amd64.deb
+scripts/build-deb.sh               # builds and verifies target/deb/silentwire_0.2.0_amd64.deb
+dpkg-deb -I target/deb/silentwire_0.2.0_amd64.deb      # review before installing:
+dpkg-deb -c target/deb/silentwire_0.2.0_amd64.deb      # package info and file list
+(cd target/deb && sha256sum -c silentwire_0.2.0_amd64.deb.sha256)  # unchanged since build
+sudo apt install ./target/deb/silentwire_0.2.0_amd64.deb
 ```
 
 Start **SilentWire** from the application menu (or run `silentwire`). It runs as your
@@ -56,6 +56,11 @@ list by protocol, IP version, state and loopback, and the search field finds pro
 names, PIDs, users, UIDs, addresses and ports. The FLAG column marks connections
 flagged for review (hover for the explanation); "Flagged only" shows just those. Connections of other users'
 and protected processes show the process as "unknown" (hover for an explanation).
+Hovering over a process also explains common Ubuntu programs (for example
+`avahi-daemon`, `systemd-resolved`, `NetworkManager`). The explanation counts as verified
+only when the program runs its usually installed file; otherwise it is marked as not
+verified (identified by name only, a different or replaced file) or as an "unexpected
+location".
 Tested in GNOME on X11 (Ubuntu 20.04).
 
 ## Building and Checking (development)

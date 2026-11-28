@@ -149,6 +149,7 @@ As an Ubuntu user, I want potentially suspicious network activity to be highligh
 ### Data Collected for Detection
 
 - For each observable process, the path of its executable (`/proc/<pid>/exe`), including whether the file was deleted. Like file descriptors, it is readable only for the current user's non-protected processes (unless Show all processes is active, FR-004); otherwise it is unknown and DET-001/DET-002 do not apply.
+- For each observable process, the identity (device and inode) of its running executable file (`stat` of `/proc/<pid>/exe`, same access rules), used by FR-005 (D66).
 
 ### Rules
 
@@ -212,6 +213,92 @@ As an Ubuntu user, I want to see which process owns every connection, including 
 - Closing connections (no process) and processes in other network namespaces stay without process.
 - Stop and window close take effect after the current helper request, at most about 3.5 s.
 - Any local user can make the helper's answer large or slow; the window then shows a shortened list with a warning, or ends the session with a message.
+
+---
+
+## FR-005 — Descriptions of Known Processes
+
+**Priority:** Could have
+
+**Status:** Approved (2026-11-28, D62, D63; list paths and known limitations extended after the M8 reviews, D64; verification by file identity, D65, D66)
+
+### User Story
+
+As an Ubuntu user, I want a short explanation of common system services and
+applications, so that I can tell normal background activity from something worth
+checking.
+
+### Acceptance Criteria
+
+- SilentWire contains a fixed, built-in list of common Ubuntu programs. Each entry has
+  the process name, the expected executable path(s) and a plain-language description
+  of one or two sentences (what the program does, what its typical ports mean).
+- The hover text of the Process cell shows the description below the existing
+  `PID <n>: <name>` line, for each listed process of the connection.
+- A description is shown as verified only when the process name and the
+  executable path match the entry and the running file is the very file found at
+  that path on this system (same device and inode, D66).
+- When name and path match but the running file is a different file (for example
+  inside a container, or a file mounted over the path in another mount namespace),
+  the description is shown marked "not verified: it runs a different file than the
+  one at this path on this system" (D66).
+- When the name matches but the executable path or file is unknown (another user's
+  or a protected process without Show all processes, FR-004), the description is
+  shown marked "identified by name only, not verified".
+- When the name matches but the executable path differs, no description is shown;
+  the hover text says instead that the program runs from an unexpected location,
+  naming the actual and the expected path(s).
+- When the path matches but the file was deleted or replaced while running, the
+  description is shown marked not verified, with a note that the program was
+  updated or removed while running (D66).
+- Unlisted processes keep their current hover text.
+- The list is part of the program: no network access, no user-editable
+  configuration. Besides what FR-001/FR-003 collect, SilentWire reads only the
+  identity (`stat`, metadata only) of an expected file whose path a running
+  process matches, at most once per path and refresh (D66).
+
+### Out of Scope
+
+- A detection rule for name/path mismatches (would change FR-003; may be proposed
+  separately, D62).
+- Descriptions for ports or remote addresses without a known process.
+- User-defined descriptions or online lookups (D8).
+- Programs run by an interpreter (Python, Java, shell scripts): their executable is
+  the interpreter, so they cannot be verified by path.
+
+### Known Limitations
+
+- The list covers common programs of a stock Ubuntu desktop and a few widely used
+  applications; anything else has no description.
+- A verified match means only "this name runs the file installed at the expected
+  path". It does not prove that file itself is genuine or unmodified.
+- Legitimate alternative installations (for example a program built into
+  `/usr/local`) are reported as an unexpected location.
+- Process names are at most 15 characters (kernel limit); the list uses the
+  shortened names.
+- A verified match covers only the program file's location, not its configuration,
+  arguments or the user it runs as (for example, a user can start `/usr/sbin/sshd`
+  with their own configuration on another port).
+- Expected paths were checked on the reference machine (Ubuntu 20.04, Docker from
+  Ubuntu's `docker.io` package) and from package layouts of later releases; other
+  installations (e.g. the Docker snap) are reported as an unexpected location.
+- `/opt/google/…` is only as trustworthy as the permissions of `/opt`.
+- The hover text shows at most 5 distinct descriptions or warnings per connection:
+  unexpected locations, then different or replaced files (from all processes of the
+  connection), then descriptions of the listed processes; the rest is counted.
+- The identity of a running file is read only when its path is an expected path
+  (root-owned local directories), so a program on a hung network or FUSE mount
+  cannot stall the scan. Systems with `/usr` on a network file system are not
+  covered by this protection.
+- One refresh is one moment: during a package upgrade a program can show "different
+  file" for one refresh before it shows "replaced". A program that replaces itself
+  (exec) between the reads is shown unverified for that refresh.
+- Electron applications such as `code` can run arbitrary scripts with their own,
+  verified executable (`ELECTRON_RUN_AS_NODE`); verification covers the program file
+  only.
+- When the expected file cannot be read on this system (e.g. a snap revision that
+  was removed while the program runs), the description is marked "could not be read
+  for comparison".
 
 ---
 

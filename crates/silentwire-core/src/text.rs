@@ -7,6 +7,33 @@
 
 use std::fmt::Write as _;
 
+/// Longest path shown in an explanation; longer paths are shortened with "…".
+pub const MAX_PATH_IN_EXPLANATION: usize = 256;
+
+/// A value inside backticks for an explanation. The value must already be escaped;
+/// backticks in it are escaped too, so it cannot end its quotation.
+pub fn quoted(value: &str) -> String {
+    format!("`{}`", value.replace('`', "\\u{60}"))
+}
+
+/// A path for an explanation: escaped and shortened to
+/// [`MAX_PATH_IN_EXPLANATION`] characters with "…" if longer.
+pub fn shown_path(path: &str) -> String {
+    let escaped = escape_text(path);
+    if escaped.chars().count() > MAX_PATH_IN_EXPLANATION {
+        let mut short: String = escaped.chars().take(MAX_PATH_IN_EXPLANATION).collect();
+        short.push('…');
+        short
+    } else {
+        escaped
+    }
+}
+
+/// A path for an explanation: escaped, shortened and quoted.
+pub fn quoted_path(path: &str) -> String {
+    quoted(&shown_path(path))
+}
+
 /// Escapes a column value: control characters, whitespace and backslashes are
 /// replaced so the value cannot split columns or manipulate a terminal. An empty value
 /// is rendered as `\u{0}` so that it still occupies a column.

@@ -39,7 +39,7 @@ The repository is a Cargo workspace:
 
 | Crate | Type | Responsibility |
 |---|---|---|
-| `silentwire-core` | library | Domain model, socket collection, owner and process resolution, escaping of untrusted text (`text`), filtering (`filter`), detection (`detect`). No GUI dependency. Holds most logic and tests. |
+| `silentwire-core` | library | Domain model, socket collection, owner and process resolution, escaping of untrusted text (`text`), filtering (`filter`), detection (`detect`), known-process descriptions (`known`). No GUI dependency. Holds most logic and tests. |
 | `silentwire-helper` | library + binary | The privileged helper program (FR-004, ADR-0007) and the window's client for it (`client`). No third-party dependencies. |
 | `silentwire` | binary | egui desktop application: collector thread, display conversion, rendering, helper session. The only crate with GUI dependencies. |
 | `silentwire-probe` | binary (development tool) | Prints the collected snapshot as text for validating FR-001 against `ss`, and measures snapshot duration (`--bench`). Not packaged. |
@@ -88,7 +88,13 @@ reused across snapshots so the username cache persists.
 - Each socket carries `Processes`: `NotAttributable` (no inode), `Unobserved` (shown
   as unknown) or `Observed` (PID, name and executable path, sorted by PID). The
   executable link is read as raw bytes (invalid UTF-8 replaced, path kept); an
-  unreadable link leaves the path unknown without affecting attribution. The snapshot reports scan
+  unreadable link leaves the path unknown without affecting attribution. For an
+  executable at an expected path of a known program only (`known::is_expected_path`,
+  root-owned local directories, so hung network or FUSE mounts are never asked), the
+  identity of the running file (`stat` of `/proc/<pid>/exe`: device and inode,
+  `FileId`; this reaches the file itself even in another mount namespace) is read
+  inside the same start-time guard and kept only if the link text is unchanged
+  afterwards (FR-005, D66, D67). The snapshot reports scan
   statistics (`ProcessScan`: found, readable, inaccessible, vanished).
 - The scan costs one `readlink` per open descriptor of every readable process (about
   4,400–5,500 on the reference desktop). Up to 4 threads take processes from a shared
@@ -127,6 +133,26 @@ reused across snapshots so the username cache persists.
 - Detection never blocks or modifies anything. The window shows findings as
   "flagged for review" with escaped explanations; `FilterKey` carries a flagged
   marker for the "Flagged only" filter.
+
+### 2.4c Known processes (`silentwire-core::known`, FR-005)
+
+- A constant list of common Ubuntu programs: name (`comm`), expected executable
+  paths (exact, or with one `*` segment for snap revisions) and a description.
+- `recognize(&Process, &mut FileIds)` matches the name exactly, then the path, then
+  the file: `Verified` (the running file is the file at that path on this system,
+  same device and inode, D66), `DifferentFile` (another file, e.g. in a container, or
+  a deleted file on another device), `Replaced` (the file was deleted while running,
+  on the same device), `NotComparable` (the expected file cannot be read),
+  `NameOnly` (path or file identity unknown) or `UnexpectedPath`. `FileIds` `stat`s a matching expected path at most
+  once per snapshot; nothing else is read.
+  `explanation` turns the result into display-ready text; the only untrusted value,
+  the actual path, is escaped and shortened like detection paths.
+- Informational only: no finding, no effect on filters or detection (D62). The view
+  appends the distinct explanations to the process cell's hover text, once per
+  snapshot on the collector thread: unexpected locations, then different or replaced
+  files (taken from all processes of the socket), then descriptions of the listed
+  processes, at most 5 in total, then "and N more descriptions or warnings"
+  (hash-set de-duplication, only shown texts stored).
 
 ### 2.5 Text escaping (`silentwire-core::text`)
 
@@ -186,8 +212,9 @@ reused across snapshots so the username cache persists.
   action `org.silentwire.show-all-processes`). The wrapper runs `setpriv` to become
   `nobody` with only `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE`, an otherwise empty
   bounding set, no supplementary groups and `no_new_privs`, then the helper.
-- **Protocol** (`silentwire_core::helper_protocol`): text lines; names, paths and
-  failure texts hex-encoded; a start message with the helper's UID and capability
+- **Protocol** (`silentwire_core::helper_protocol`, version `SWH2` since M8, D66):
+  text lines; names, paths and failure texts hex-encoded; each process entry carries
+  its executable file's identity (device and inode, or unknown); a start message with the helper's UID and capability
   mask; sequence-numbered responses; limits on line length (32 KiB), entries
   (200,000) and response size (32 MiB). The helper writes line by line and stays
   within the limits itself, reporting a cut in the failure text (shown as a warning)

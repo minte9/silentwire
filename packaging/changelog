@@ -1,3 +1,12 @@
+silentwire (0.2.0) focal; urgency=low
+
+  * Show all processes on request through a separate privileged helper,
+    after administrator authentication (FR-004).
+  * Descriptions of common Ubuntu processes in the process hover text,
+    verified by executable path (FR-005).
+
+ -- minte9 <noreply@localhost>  Sat, 28 Nov 2026 00:00:00 +0000
+
 silentwire (0.1.0) focal; urgency=low
 
   * First MVP release: live TCP/UDP connections with users and processes,
