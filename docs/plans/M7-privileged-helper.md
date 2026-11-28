@@ -1,0 +1,175 @@
+# M7 — Show All Processes (On-Demand Privileged Helper): Implementation Plan
+
+**Status:** Proposed — awaiting Product Owner approval
+**Requirements:** FR-004 (draft); NFR-003, NFR-004, NFR-006 re-verified with the helper
+active
+**Architecture:** ADR-0007 (proposed), amending ADR-0001 and ADR-0005
+**Branch:** `m7-privileged-helper` (from `master` after M6)
+
+## 1. Scope
+
+### In scope
+
+- New crate `silentwire-helper`: a small binary that answers snapshot requests with
+  the system-wide "socket inode → processes" map, reusing the core's process scanner.
+- Wrapper `/usr/lib/silentwire/silentwire-helper-start` (POSIX shell), run by `pkexec`,
+  which drops privileges with `setpriv` and execs the helper.
+- Polkit action file `/usr/share/polkit-1/actions/<action-id>.policy` (decision 2).
+- In the window:
+  - a "Show all processes…" button next to the process summary;
+  - an "administrator access active" indicator with a Stop button;
+  - messages for cancel, failure and helper exit.
+- On the collector thread, processes from the helper are merged into the snapshot
+  before detection, so DET-001/002/005 also cover them.
+- Package: the three new files; README, ARCHITECTURE, DEVELOPMENT §5 checklist.
+
+### Out of scope
+
+- Automatic start, persistent service, autostart (D10).
+- Container network namespaces.
+- Any change to what is collected besides process information (FR-001/FR-003 data
+  unchanged).
+
+## 2. What the User Will See
+
+```
+│ … status: processes: 111 of 438 readable; connections of the other 327 show
+│ "unknown"   [ Show all processes… ]
+```
+
+After clicking, the standard Ubuntu password dialog asks for an administrator
+password ("Authentication is required to let SilentWire show the processes of all
+users"). Then:
+
+```
+│ 96 of 96 connections shown · … · processes: all users (administrator access active)
+│ [ Stop ]
+```
+
+Cancelling the dialog shows "Administrator access was not granted; showing your own
+processes only." Closing the window or clicking Stop ends the helper.
+
+## 3. Design (explained for a backend engineer)
+
+Think of the helper as a tiny read-only RPC service. It runs in a separate process
+with more rights, and it is spawned per session over a pipe instead of listening on a
+socket.
+
+```
+window (user)                         pkexec → wrapper (root, briefly) → helper (nobody + CAP_SYS_PTRACE)
+  collector thread ── "S\n" ─────────────────────────────────────────────▶ scan /proc
+                   ◀─ SWH1 BEGIN n / P inode pid hex(name) deleted hex(exe) … / END n ─
+```
+
+1. **Start:** the window spawns `/usr/bin/pkexec /usr/lib/silentwire/silentwire-helper-start`
+   with pipes for standard input and output. Polkit shows the password prompt.
+2. **Privilege drop:** the wrapper runs
+   `setpriv --reuid=nobody --regid=nogroup --clear-groups --inh-caps=-all,+sys_ptrace
+   --ambient-caps=+sys_ptrace --bounding-set=-all,+sys_ptrace --no-new-privs
+   /usr/lib/silentwire/silentwire-helper`. Exact capability flags are verified on the
+   reference machine; if reading `/proc/<pid>/fd` of other users needs
+   `CAP_DAC_READ_SEARCH` too, it is added and documented.
+3. **Protocol:** request `S\n`; response:
+   - header line `SWH1 BEGIN <seq>`;
+   - zero or more lines `P <inode> <pid> <hex name> <0|1 deleted> <hex path or ->`;
+   - end line `SWH1 END <seq> <count>`.
+   
+   Hex encoding means arbitrary names and paths cannot break the framing.
+4. **Window side** (`silentwire` crate, module `helper_client`):
+   - strict parser with limits (line length, entries per snapshot, total bytes);
+   - a timeout per request;
+   - any violation stops the helper and reports an error.
+   
+   The collector merges the helper's map into the snapshot (helper data replaces
+   "unknown"; own processes stay as observed). This happens before `detect`.
+5. **Lifetime:** the helper exits on end of standard input, on any unexpected input,
+   or on a write error.
+
+### Crates and files
+
+| Item | Change |
+|---|---|
+| `crates/silentwire-helper` (new binary) | Request loop, encoder; uses `silentwire-core` process scanner |
+| `silentwire-core` | Expose the process scan for use by the helper (no behaviour change); protocol encode/decode module shared by helper and window |
+| `crates/silentwire/src/helper_client.rs` (new) | Spawn via pkexec, request/response, parsing, state (inactive, starting, active, failed) |
+| `worker.rs`, `app.rs`, `view.rs` | Merge, button, indicator, messages |
+| `packaging/` | Wrapper script, polkit policy |
+| `scripts/build-deb.sh` | Install the three new files; allow-list updated |
+
+## 4. Dependencies
+
+None. `pkexec` (policykit-1) and `setpriv` (util-linux) are part of Ubuntu desktop
+installations; the package adds `policykit-1` and `util-linux` to Depends.
+
+## 5. Testing Strategy
+
+- **Protocol:**
+  - encode/decode round trips for arbitrary byte names and paths (empty, newline, space,
+    non-UTF-8, very long);
+  - rejection of malformed frames, wrong version, wrong sequence, oversized input.
+- **Helper:**
+  - accepts only `S\n`, exits on anything else and on end of input;
+  - rejects command-line arguments;
+  - unit tests with the existing simulated file system.
+- **End-to-end without privilege:** tests start the helper binary directly (no pkexec)
+  as the normal user and check the window's client against it. It then sees only
+  your own processes, but the full protocol path is exercised.
+- **Merge:** helper data fills "unknown" only; own processes unchanged; detection runs
+  on merged data; helper failure falls back cleanly.
+- **Manual (Product Owner, needs the password), added to DEVELOPMENT.md §5:**
+  1. start → "unknown" disappears for root, mysql and avahi connections;
+  2. `ps -o user,cmd -C silentwire-helper` shows `nobody`, and
+     `grep Cap /proc/<pid>/status` shows only the expected capability;
+  3. Stop and window close end the helper;
+  4. cancelling the password dialog leaves the window unchanged;
+  5. `strace` shows no network sockets for the helper.
+
+## 6. Acceptance Criteria
+
+1. Every FR-004 criterion is met.
+2. The window never runs privileged. The helper runs as `nobody` with only the
+   documented capability set and `no_new_privs`, only after authentication, and only
+   while active.
+3. Malformed or oversized helper output cannot crash the window or display unescaped
+   data.
+4. NFR-003, NFR-004 and NFR-006 pass with the helper active (scope: decision 4).
+5. The package still has no maintainer scripts, services, setuid files or file
+   capabilities; the verification allow-list is updated.
+6. All mandatory checks pass; the Definition of Done is met; the installation
+   checklist is extended and run by the Product Owner.
+
+## 7. Security Considerations
+
+- **Trust boundary:** the helper reads `/proc` with elevated read rights. Its only
+  input is a one-byte request; its output goes to the window, which parses it as
+  untrusted.
+- **Who can start it:** any local user who knows an administrator password (polkit
+  `auth_admin`). The information it reveals (which process owns which connection) is
+  what `sudo ss -p` shows.
+- **No persistence:** no service, no autostart, no files written, nothing left
+  running after the window closes (verified in the checklist).
+- **Wrapper:** fixed absolute paths, no arguments passed through, no environment
+  used. `pkexec` already sanitises the environment.
+- **Residual risk:** a bug in the helper's `/proc` parsing runs as `nobody` with one
+  capability. That is still more than the user's rights in one respect: reading other
+  processes' file descriptors. The same parsing code is already reviewed and tested
+  (M1/M2).
+
+## 8. Known Limitations (expected)
+
+- Requires the installed package and an administrator password every time
+  (decision 3).
+- Container processes remain invisible.
+- Development builds (`cargo run`) cannot use the helper.
+
+## 9. Decisions Requiring Approval
+
+1. Approve **ADR-0007** (amends ADR-0001 and ADR-0005) and **FR-004**.
+2. **Polkit action identifier**, shown only in technical logs: recommended
+   `org.silentwire.show-all-processes`. Alternatively a name based on your GitHub
+   user, for example `io.github.minte9.silentwire.show-all-processes`.
+3. **Password caching:** `auth_admin` (password on every start, recommended), or
+   `auth_admin_keep` (polkit remembers it for about 5 minutes).
+4. **Performance check with the helper active:** full (about 60 minutes) or quick, one
+   run each (about 20 minutes, recommended).
+5. Approve this plan and the start of M7.

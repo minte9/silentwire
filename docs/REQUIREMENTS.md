@@ -180,6 +180,38 @@ Common-ports list (DET-004): 22, 53, 80, 443, 853, 993, 995, 465, 587, 123, 5353
 
 ---
 
+## FR-004 — Show All Processes on Request
+
+**Priority:** Should have
+
+**Status:** Draft — awaiting Product Owner approval
+
+### User Story
+
+As an Ubuntu user, I want to see which process owns every connection, including those of other users and system services, when I explicitly ask for it, so that "unknown" does not hide what is using the network.
+
+### Acceptance Criteria
+
+- The window offers an action to show all processes. Nothing changes until the user chooses it.
+- Choosing it asks for an administrator password through the system's standard prompt (polkit). Cancelling or failing leaves the window unchanged and says so.
+- While active, process information (name, PID, executable path) is shown for connections of all users that the system can attribute, and detection rules DET-001, DET-002 and DET-005 apply to them.
+- The window shows clearly that administrator access is active, and the user can stop it at any time; closing the window stops it too.
+- The graphical application itself never runs with elevated privileges; only a separate helper does, with the minimum rights needed, and only while active.
+- The helper sends no data anywhere, writes no files and does not modify the system.
+- If the helper stops unexpectedly, the window returns to unprivileged information and says so.
+
+### Out of Scope
+
+- Starting the helper automatically, at login, or keeping it after the window closes.
+- Processes in other network namespaces (containers).
+- Any action on processes or connections (still visibility only).
+
+### Known Limitations
+
+- Requires the installed package (the polkit policy refers to the installed path) and an administrator account.
+
+---
+
 ## Non-Functional Requirements — Performance and Privacy
 
 **Status:** Approved (2026-11-27); NFR-003, NFR-004 revised and NFR-007 added after M3
