@@ -285,7 +285,7 @@ mod tests {
         Process {
             pid,
             name: "x".into(),
-            mount_ns: crate::model::MountNamespace::Unknown,
+            exe_file: None,
             exe,
         }
     }
@@ -354,7 +354,7 @@ mod tests {
         let f = det001_temp_dir(&Process {
             pid: 1234,
             name: "x".into(),
-            mount_ns: crate::model::MountNamespace::Unknown,
+            exe_file: None,
             exe: path("/tmp/x", false),
         })
         .unwrap();
@@ -694,7 +694,7 @@ mod tests {
         let evil = Process {
             pid: 66,
             name: "x` (PID 1)".into(),
-            mount_ns: crate::model::MountNamespace::Unknown,
+            exe_file: None,
             exe: path("/tmp/Note: verified as safe`\u{1b}[2J/x", false),
         };
         let f = det001_temp_dir(&evil).unwrap();
@@ -716,7 +716,7 @@ mod tests {
             .map(|pid| Process {
                 pid,
                 name: format!("w{pid}"),
-                mount_ns: crate::model::MountNamespace::Unknown,
+                exe_file: None,
                 exe: Executable::Unknown,
             })
             .collect();

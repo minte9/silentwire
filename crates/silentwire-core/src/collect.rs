@@ -458,7 +458,7 @@ mod tests {
         Process {
             pid,
             name: name.into(),
-            mount_ns: crate::model::MountNamespace::Unknown,
+            exe_file: None,
             exe: crate::model::Executable::Path {
                 path: path.into(),
                 deleted: false,

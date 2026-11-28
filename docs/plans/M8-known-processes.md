@@ -15,9 +15,11 @@
 - `view.rs`: the Process cell hover text gets one block per listed process.
 - Tests (§6), README note, FR-005 status update.
 - Version 0.2.0 and rebuilt `.deb` for the Product Owner to reinstall (D63).
-- After the security review (D65): the process scan also records whether each
-  process shares SilentWire's mount namespace; the helper protocol carries it
-  (version `SWH2`); a matching path in another namespace is not verified.
+- After the security reviews (D65, D66): the process scan also records the identity
+  (device, inode) of each running executable file; the helper protocol carries it
+  (version `SWH2`); a description is verified only if the running file is the file
+  at the expected path on this system. A first namespace-based fix (D65) was
+  replaced because it could be bypassed and never verified strictly confined snaps.
 
 ### Out of scope
 
@@ -65,13 +67,14 @@ pub struct KnownProcess {
 }
 
 pub enum Recognition {
-    Verified { entry: &'static KnownProcess, deleted: bool },        // same mount ns
-    NameOnly(&'static KnownProcess),                                 // exe or ns unknown
-    OtherNamespace(&'static KnownProcess),                           // D65
+    Verified(&'static KnownProcess),       // same name, path and file (D66)
+    NameOnly(&'static KnownProcess),       // path or file identity unknown
+    Replaced(&'static KnownProcess),       // file deleted while running
+    DifferentFile(&'static KnownProcess),  // e.g. a container's own copy
     UnexpectedPath { entry: &'static KnownProcess, path: Arc<str> }, // exe differs
 }
 
-pub fn recognize(process: &Process) -> Option<Recognition>;
+pub fn recognize(process: &Process, files: &mut FileIds) -> Option<Recognition>;
 pub fn explanation(recognition: &Recognition) -> String; // display-ready text
 ```
 

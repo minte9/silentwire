@@ -89,8 +89,10 @@ pub struct Prepared {
 /// Converts a snapshot for display (runs on the collector thread).
 pub fn prepare(snapshot: &Snapshot) -> Prepared {
     let sockets = sorted(snapshot);
+    // Expected-file identities are looked up at most once per path and snapshot.
+    let mut files = known::FileIds::new();
     Prepared {
-        rows: sockets.iter().map(|s| row(s)).collect(),
+        rows: sockets.iter().map(|s| row(s, &mut files)).collect(),
         keys: sockets.iter().map(|s| FilterKey::from_socket(s)).collect(),
         status: status(snapshot),
     }
@@ -100,7 +102,11 @@ pub fn prepare(snapshot: &Snapshot) -> Prepared {
 /// then inode), so rows do not jump between refreshes.
 #[cfg(test)]
 pub fn rows(snapshot: &Snapshot) -> Vec<Row> {
-    sorted(snapshot).into_iter().map(row).collect()
+    let mut files = known::FileIds::new();
+    sorted(snapshot)
+        .into_iter()
+        .map(|s| row(s, &mut files))
+        .collect()
 }
 
 fn sorted(snapshot: &Snapshot) -> Vec<&Socket> {
@@ -169,7 +175,7 @@ pub fn state_menu_text(filter: &Filter) -> String {
     }
 }
 
-fn row(socket: &Socket) -> Row {
+fn row(socket: &Socket, files: &mut known::FileIds) -> Row {
     Row {
         severity: socket.findings.iter().map(|f| f.severity).max(),
         flag: flag_cell(&socket.findings),
@@ -180,7 +186,7 @@ fn row(socket: &Socket) -> Row {
             .remote
             .map_or_else(|| NO_REMOTE.to_string(), |r| r.to_string()),
         user: user_cell(&socket.owner),
-        process: process_cell(&socket.processes),
+        process: process_cell(&socket.processes, files),
     }
 }
 
@@ -251,7 +257,7 @@ pub fn user_cell(owner: &Owner) -> Cell {
 
 /// `name (pid)` for up to [`MAX_PROCESSES_SHOWN`] processes (the full list on hover),
 /// `unknown`, or `none`.
-pub fn process_cell(processes: &Processes) -> Cell {
+pub fn process_cell(processes: &Processes, files: &mut known::FileIds) -> Cell {
     match processes {
         Processes::Observed(list) => {
             let shown: Vec<String> = list
@@ -263,7 +269,7 @@ pub fn process_cell(processes: &Processes) -> Cell {
             if list.len() > MAX_PROCESSES_SHOWN {
                 text.push_str(&format!(" and {} more", list.len() - MAX_PROCESSES_SHOWN));
             }
-            Cell::with_hint(text, process_hint(list))
+            Cell::with_hint(text, process_hint(list, files))
         }
         Processes::Unobserved => Cell::with_hint("unknown", HINT_PROCESS_UNKNOWN),
         Processes::NotAttributable => Cell::with_hint("none", HINT_PROCESS_NONE),
@@ -272,9 +278,11 @@ pub fn process_cell(processes: &Processes) -> Cell {
 
 /// One line per process ("PID 812: sshd"), so the PID is unambiguous even if a name
 /// imitates the "name (pid)" format. Below, after an empty line, the descriptions of
-/// known processes (FR-005): each distinct text once, unexpected locations first so
-/// the cap of [`MAX_DESCRIPTIONS_IN_HINT`] never hides one behind plain descriptions.
-fn process_hint(list: &[Process]) -> String {
+/// known processes (FR-005), each distinct text once, at most
+/// [`MAX_DESCRIPTIONS_IN_HINT`]. Unexpected locations and different files are
+/// collected from all processes, not only the listed ones, and come first, so neither
+/// cap can hide them behind plain descriptions.
+fn process_hint(list: &[Process], files: &mut known::FileIds) -> String {
     let listed = list.get(..MAX_PROCESSES_IN_HINT).unwrap_or(list);
     let mut lines: Vec<String> = listed
         .iter()
@@ -283,26 +291,34 @@ fn process_hint(list: &[Process]) -> String {
     if list.len() > MAX_PROCESSES_IN_HINT {
         lines.push(format!("and {} more", list.len() - MAX_PROCESSES_IN_HINT));
     }
-    let mut warnings: Vec<String> = Vec::new();
-    let mut descriptions: Vec<String> = Vec::new();
-    for recognition in listed.iter().filter_map(known::recognize) {
-        let target = match recognition {
-            known::Recognition::UnexpectedPath { .. } => &mut warnings,
-            _ => &mut descriptions,
+    let mut blocks: Vec<(u8, String)> = Vec::new();
+    for (i, process) in list.iter().enumerate() {
+        let Some(recognition) = known::recognize(process, files) else {
+            continue;
+        };
+        let rank = match recognition {
+            known::Recognition::UnexpectedPath { .. } => 0,
+            known::Recognition::DifferentFile(_) => 1,
+            _ if i >= MAX_PROCESSES_IN_HINT => continue,
+            _ => 2,
         };
         let text = known::explanation(&recognition);
-        if !target.contains(&text) {
-            target.push(text);
+        if !blocks.iter().any(|(_, t)| *t == text) {
+            blocks.push((rank, text));
         }
     }
-    warnings.append(&mut descriptions);
-    if !warnings.is_empty() {
-        let omitted = warnings.len().saturating_sub(MAX_DESCRIPTIONS_IN_HINT);
-        warnings.truncate(MAX_DESCRIPTIONS_IN_HINT);
+    blocks.sort_by_key(|(rank, _)| *rank); // stable: list order within a rank
+    if !blocks.is_empty() {
+        let omitted = blocks.len().saturating_sub(MAX_DESCRIPTIONS_IN_HINT);
         lines.push(String::new());
-        lines.extend(warnings);
+        lines.extend(
+            blocks
+                .into_iter()
+                .take(MAX_DESCRIPTIONS_IN_HINT)
+                .map(|(_, text)| text),
+        );
         if omitted > 0 {
-            lines.push(format!("and {omitted} more descriptions"));
+            lines.push(format!("and {omitted} more descriptions or warnings"));
         }
     }
     lines.join("\n")
@@ -462,7 +478,7 @@ mod tests {
                 .map(|&(pid, name)| Process {
                     pid,
                     name: name.into(),
-                    mount_ns: silentwire_core::MountNamespace::Unknown,
+                    exe_file: None,
                     exe: silentwire_core::Executable::Unknown,
                 })
                 .collect(),
@@ -541,18 +557,18 @@ mod tests {
     #[test]
     fn process_cell_variants() {
         assert_eq!(
-            process_cell(&procs(&[(200, "server"), (201, "server")])),
+            cell_of(&procs(&[(200, "server"), (201, "server")])),
             Cell::with_hint(
                 "server (200), server (201)",
                 "PID 200: server\nPID 201: server"
             )
         );
         assert_eq!(
-            process_cell(&Processes::Unobserved),
+            cell_of(&Processes::Unobserved),
             Cell::with_hint("unknown", HINT_PROCESS_UNKNOWN)
         );
         assert_eq!(
-            process_cell(&Processes::NotAttributable),
+            cell_of(&Processes::NotAttributable),
             Cell::with_hint("none", HINT_PROCESS_NONE)
         );
     }
@@ -560,7 +576,7 @@ mod tests {
     #[test]
     fn long_process_lists_are_capped_with_full_list_on_hover() {
         let many: Vec<(u32, &str)> = (1..=25).map(|pid| (pid, "w")).collect();
-        let cell = process_cell(&procs(&many));
+        let cell = cell_of(&procs(&many));
         assert_eq!(cell.text, "w (1), w (2), w (3) and 22 more");
         let hint = cell.hint.unwrap();
         assert_eq!(hint.lines().count(), MAX_PROCESSES_IN_HINT + 1);
@@ -568,11 +584,18 @@ mod tests {
         assert!(hint.ends_with("PID 20: w\nand 5 more"));
     }
 
+    const FILE: silentwire_core::FileId = silentwire_core::FileId { dev: 2049, ino: 7 };
+
+    /// Process cell with every expected path "existing" as file [`FILE`].
+    fn cell_of(processes: &Processes) -> Cell {
+        process_cell(processes, &mut known::FileIds::with_lookup(|_| Some(FILE)))
+    }
+
     fn proc_at(pid: u32, name: &str, exe: Option<&str>) -> Process {
         Process {
             pid,
             name: name.into(),
-            mount_ns: silentwire_core::MountNamespace::Same,
+            exe_file: Some(FILE),
             exe: match exe {
                 Some(path) => silentwire_core::Executable::Path {
                     path: path.into(),
@@ -590,7 +613,7 @@ mod tests {
             proc_at(1270, "avahi-daemon", Some("/usr/sbin/avahi-daemon")),
             proc_at(1300, "my-tool", Some("/usr/bin/my-tool")),
         ];
-        let hint = process_cell(&Processes::Observed(list)).hint.unwrap();
+        let hint = cell_of(&Processes::Observed(list)).hint.unwrap();
         let lines: Vec<&str> = hint.lines().collect();
         assert_eq!(lines.len(), 5, "{hint}");
         assert_eq!(
@@ -611,7 +634,7 @@ mod tests {
             proc_at(5, "cupsd", None),
             proc_at(6, "sshd", Some("/tmp/sshd")),
         ];
-        let hint = process_cell(&Processes::Observed(list)).hint.unwrap();
+        let hint = cell_of(&Processes::Observed(list)).hint.unwrap();
         assert!(hint.contains("\ncupsd (identified by name only, not verified): Printing"));
         assert!(hint.contains("\nsshd: unexpected location `/tmp/sshd`"));
         assert!(!hint.contains("OpenSSH"));
@@ -619,7 +642,7 @@ mod tests {
 
     #[test]
     fn unlisted_processes_keep_their_hover_text() {
-        let hint = process_cell(&procs(&[(1, "my-tool")])).hint.unwrap();
+        let hint = cell_of(&procs(&[(1, "my-tool")])).hint.unwrap();
         assert_eq!(hint, "PID 1: my-tool");
     }
 
@@ -634,11 +657,14 @@ mod tests {
             .map(|(i, n)| proc_at(i as u32 + 1, n, None))
             .collect();
         list.push(proc_at(99, "rpcbind", Some("/tmp/rpcbind")));
-        let hint = process_cell(&Processes::Observed(list)).hint.unwrap();
+        let hint = cell_of(&Processes::Observed(list)).hint.unwrap();
         let lines: Vec<&str> = hint.lines().collect();
         assert_eq!(lines.len(), 8 + 1 + MAX_DESCRIPTIONS_IN_HINT + 1, "{hint}");
         assert!(lines[9].starts_with("rpcbind: unexpected location `/tmp/rpcbind`"));
-        assert_eq!(*lines.last().unwrap(), "and 3 more descriptions");
+        assert_eq!(
+            *lines.last().unwrap(),
+            "and 3 more descriptions or warnings"
+        );
     }
 
     #[test]
@@ -648,15 +674,42 @@ mod tests {
             path: "/usr/sbin/sshd".into(),
             deleted: true,
         };
-        let hint = process_cell(&Processes::Observed(vec![p])).hint.unwrap();
-        assert!(hint.contains("\nsshd: OpenSSH server"));
-        assert!(hint.contains("replaced or removed while it runs"));
+        let hint = cell_of(&Processes::Observed(vec![p])).hint.unwrap();
+        assert!(hint.contains("\nsshd (not verified: its program file was replaced"));
+        assert!(hint.contains("OpenSSH server"));
+    }
+
+    #[test]
+    fn different_file_comes_before_descriptions() {
+        let mut container_sshd = proc_at(9, "sshd", Some("/usr/sbin/sshd"));
+        container_sshd.exe_file = Some(silentwire_core::FileId { dev: 99, ino: 1 });
+        let list = vec![proc_at(5, "cupsd", Some("/usr/sbin/cupsd")), container_sshd];
+        let hint = cell_of(&Processes::Observed(list)).hint.unwrap();
+        let lines: Vec<&str> = hint.lines().collect();
+        assert!(
+            lines[3].starts_with("sshd (not verified: it runs a different file"),
+            "{hint}"
+        );
+        assert!(lines[4].starts_with("cupsd: Printing system"), "{hint}");
+    }
+
+    #[test]
+    fn warnings_of_unlisted_processes_are_shown() {
+        let mut list: Vec<Process> = (1..=25).map(|pid| proc_at(pid, "w", None)).collect();
+        list.push(proc_at(30, "sshd", Some("/tmp/sshd")));
+        list.push(proc_at(31, "cupsd", None)); // plain description of an unlisted process
+        let hint = cell_of(&Processes::Observed(list)).hint.unwrap();
+        assert!(
+            hint.contains("\nsshd: unexpected location `/tmp/sshd`"),
+            "{hint}"
+        );
+        assert!(!hint.contains("cupsd"), "{hint}");
     }
 
     #[test]
     fn hostile_unexpected_path_stays_escaped_and_bounded() {
         let path = format!("/tmp/\u{1b}[2J\u{202E}{}", "x".repeat(5000));
-        let hint = process_cell(&Processes::Observed(vec![proc_at(4, "sshd", Some(&path))]))
+        let hint = cell_of(&Processes::Observed(vec![proc_at(4, "sshd", Some(&path))]))
             .hint
             .unwrap();
         assert!(!hint.contains('\u{1b}') && !hint.contains('\u{202E}'));
@@ -665,12 +718,12 @@ mod tests {
 
     #[test]
     fn names_keep_spaces_but_escape_controls_invisibles_and_commas() {
-        let cell = process_cell(&procs(&[(7, "Isolated Web Co")]));
+        let cell = cell_of(&procs(&[(7, "Isolated Web Co")]));
         assert_eq!(cell.text, "Isolated Web Co (7)");
-        let evil = process_cell(&procs(&[(7, "fire\u{202E}fox\u{1b}[2J")]));
+        let evil = cell_of(&procs(&[(7, "fire\u{202E}fox\u{1b}[2J")]));
         assert_eq!(evil.text, "fire\\u{202e}fox\\u{1b}[2J (7)");
         // A comma cannot fake a second list entry.
-        let fake = process_cell(&procs(&[(6666, "x (1), sshd")]));
+        let fake = cell_of(&procs(&[(6666, "x (1), sshd")]));
         assert_eq!(fake.text, "x (1)\\u{2c} sshd (6666)");
         assert_eq!(fake.hint.unwrap(), "PID 6666: x (1)\\u{2c} sshd");
         let user = user_cell(&Owner::Known {

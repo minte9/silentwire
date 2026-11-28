@@ -351,7 +351,7 @@ mod tests {
     fn request_reads_one_frame_per_request() {
         let script = format!(
             "{READY}; while read r; do n=$((n+1)); \
-             printf 'SWH2 BEGIN %s 1 1 0 0 -\\nP 5 7 N61 U S\\nSWH2 END %s 1\\n' $n $n; done"
+             printf 'SWH2 BEGIN %s 1 1 0 0 -\\nP 5 7 N61 U U\\nSWH2 END %s 1\\n' $n $n; done"
         );
         let mut helper = fake(&script);
         assert!(matches!(wait_ready(&mut helper), Ok(Some(_))));

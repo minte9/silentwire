@@ -10,10 +10,10 @@
 //! - Helper → window, per request:
 //!   - `SWH2 BEGIN <seq> <processes> <readable> <inaccessible> <vanished> <failure>`,
 //!     where `<failure>` is `-` or `F<hex>`;
-//!   - per process holding a network socket: `P <inode> <pid> N<hex name> <exe> <ns>`,
+//!   - per process holding a network socket: `P <inode> <pid> N<hex name> <exe> <file>`,
 //!     where `<exe>` is `U` (unknown), `F<hex path>` or `D<hex path>` (deleted), and
-//!     `<ns>` is the mount namespace compared with the helper's own: `S` (same), `O`
-//!     (other) or `U` (unknown);
+//!     `<file>` is the executable file's identity, `I<dev>:<ino>` in decimal, or `U`
+//!     (unknown);
 //!   - `SWH2 END <seq> <number of P lines>`.
 //!
 //! The window treats everything it receives as untrusted: [`FrameDecoder`] enforces
@@ -23,7 +23,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::model::{Executable, MountNamespace, Process, ProcessScan, SystemProcesses};
+use crate::model::{Executable, FileId, Process, ProcessScan, SystemProcesses};
 
 /// Protocol name and version, the first word of every helper control line.
 pub const VERSION: &str = "SWH2";
@@ -194,12 +194,11 @@ fn entry_line(inode: u64, process: &Process) -> String {
         ),
     };
     let name = hex(truncated(&process.name, MAX_NAME_BYTES).as_bytes());
-    let ns = match process.mount_ns {
-        MountNamespace::Same => 'S',
-        MountNamespace::Other => 'O',
-        MountNamespace::Unknown => 'U',
+    let file = match process.exe_file {
+        Some(FileId { dev, ino }) => format!("I{dev}:{ino}"),
+        None => "U".to_string(),
     };
-    format!("P {inode} {} N{name} {exe} {ns}\n", process.pid)
+    format!("P {inode} {} N{name} {exe} {file}\n", process.pid)
 }
 
 /// Decodes one response line by line, enforcing the limits.
@@ -333,11 +332,19 @@ impl FrameDecoder {
             }
             _ => return Err(ProtocolError("malformed executable field")),
         };
-        let mount_ns = match *ns {
-            b"S" => MountNamespace::Same,
-            b"O" => MountNamespace::Other,
-            b"U" => MountNamespace::Unknown,
-            _ => return Err(ProtocolError("malformed namespace field")),
+        let exe_file = match *ns {
+            b"U" => None,
+            [b'I', rest @ ..] => {
+                let mut parts = rest.splitn(2, |&b| b == b':');
+                let (Some(dev), Some(ino)) = (parts.next(), parts.next()) else {
+                    return Err(ProtocolError("malformed file identity"));
+                };
+                Some(FileId {
+                    dev: decimal(dev)?,
+                    ino: decimal(ino)?,
+                })
+            }
+            _ => return Err(ProtocolError("malformed file identity")),
         };
         self.system
             .by_inode
@@ -347,7 +354,7 @@ impl FrameDecoder {
                 pid,
                 name: String::from_utf8_lossy(&name).into_owned(),
                 exe,
-                mount_ns,
+                exe_file,
             });
         Ok(())
     }
@@ -450,7 +457,10 @@ mod tests {
             pid,
             name: name.into(),
             exe,
-            mount_ns: MountNamespace::Same,
+            exe_file: Some(FileId {
+                dev: 2049,
+                ino: u64::MAX,
+            }),
         }
     }
 
@@ -468,11 +478,11 @@ mod tests {
                     },
                 ),
                 Process {
-                    mount_ns: MountNamespace::Other,
+                    exe_file: Some(FileId { dev: 0, ino: 1 }),
                     ..process(9, "", Executable::Unknown)
                 },
                 Process {
-                    mount_ns: MountNamespace::Unknown,
+                    exe_file: None,
                     ..process(11, "x", Executable::Unknown)
                 },
             ],
@@ -555,8 +565,15 @@ mod tests {
             "P 5 7 N61 U U extra",
             "P 5 7 N61 U",
             "P 5 7 N61 U X",
-            "P 5 7 N61 U SS",
-            "P 5 7 N61 U s",
+            "P 5 7 N61 U S",
+            "P 5 7 N61 U I",
+            "P 5 7 N61 U I1",
+            "P 5 7 N61 U I1:",
+            "P 5 7 N61 U I:1",
+            "P 5 7 N61 U I1:x",
+            "P 5 7 N61 U I1:2:3",
+            "P 5 7 N61 U I-1:2",
+            "P 5 7 N61 U i1:2",
             "P 0 7 N61 U U",
             "P 5 0 N61 U U",
             "P 5 -7 N61 U U",
@@ -633,7 +650,7 @@ mod tests {
 
     #[test]
     fn duplicate_pids_for_an_inode_are_merged() {
-        let frame = "SWH2 BEGIN 1 1 1 0 0 -\nP 5 7 N61 U S\nP 5 7 N61 U S\nSWH2 END 1 2\n";
+        let frame = "SWH2 BEGIN 1 1 1 0 0 -\nP 5 7 N61 U I1:2\nP 5 7 N61 U U\nSWH2 END 1 2\n";
         let decoded = decode(1, frame.as_bytes()).unwrap().unwrap();
         assert_eq!(decoded.by_inode[&5].len(), 1);
     }
@@ -715,7 +732,7 @@ mod tests {
     fn decoder_rejects_oversized_responses_and_data_after_the_end() {
         let mut decoder = FrameDecoder::new(1);
         decoder.push_line(b"SWH2 BEGIN 1 1 1 0 0 -").unwrap();
-        let line = format!("P 5 7 N61 F{} S", "61".repeat(MAX_PATH_BYTES));
+        let line = format!("P 5 7 N61 F{} U", "61".repeat(MAX_PATH_BYTES));
         let mut result = Ok(None);
         for _ in 0..(MAX_FRAME_BYTES / line.len() + 2) {
             result = decoder.push_line(line.as_bytes());

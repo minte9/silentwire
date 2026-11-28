@@ -69,7 +69,7 @@ fn observed(list: &[(u32, &str)]) -> Processes {
             .map(|&(pid, name)| Process {
                 pid,
                 name: name.to_string(),
-                mount_ns: silentwire_core::MountNamespace::Unknown,
+                exe_file: None,
                 exe: silentwire_core::Executable::Unknown,
             })
             .collect(),

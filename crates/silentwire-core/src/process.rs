@@ -8,19 +8,20 @@
 //! PID reuse is guarded by reading the process start time before and after its file
 //! descriptors; if it changed, the results for that PID are discarded.
 //!
-//! For processes holding a wanted socket, the executable link and the mount namespace
-//! link (`ns/mnt`, compared with `<proc_root>/self/ns/mnt`) are read inside that guard
-//! too. Both are optional: an unreadable link leaves the value unknown.
+//! For processes holding a wanted socket, the executable link and the identity of the
+//! executable file (`stat` of `exe`, FR-005) are read inside that guard too. Both are
+//! optional: an unreadable value is left unknown.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::model::{Executable, MountNamespace, Process, ProcessScan};
+use crate::model::{Executable, FileId, Process, ProcessScan};
 
 /// Upper bound for small `/proc` files (`stat`, `comm`).
 const MAX_SMALL_FILE_BYTES: u64 = 4096;
@@ -42,6 +43,8 @@ pub(crate) trait ProcFs {
     fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
     /// Contents of a small text file, bounded in size.
     fn read_small(&self, path: &Path) -> io::Result<String>;
+    /// Device and inode of the file `path` refers to, following links.
+    fn file_id(&self, path: &Path) -> io::Result<FileId>;
 }
 
 /// The real file system.
@@ -65,6 +68,14 @@ impl ProcFs for RealFs {
             .read_to_end(&mut bytes)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
+
+    fn file_id(&self, path: &Path) -> io::Result<FileId> {
+        let meta = fs::metadata(path)?;
+        Ok(FileId {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
 }
 
 /// Result of a process scan.
@@ -82,7 +93,7 @@ enum PidOutcome {
         inodes: Vec<u64>,
         name: String,
         exe: Executable,
-        mount_ns: MountNamespace,
+        exe_file: Option<FileId>,
     },
     Inaccessible,
     Vanished,
@@ -105,9 +116,6 @@ pub(crate) fn scan(
             return out;
         }
     };
-    // The scanner's own mount namespace; unreadable means every process's is unknown.
-    let own_ns = fs.read_link(&proc_root.join("self/ns/mnt")).ok();
-    let own_ns = own_ns.as_deref();
     let pids: Vec<(u32, OsString)> = entries
         .into_iter()
         .filter_map(|entry| Some((entry.to_str().and_then(parse_pid)?, entry)))
@@ -121,7 +129,7 @@ pub(crate) fn scan(
 
     let mut failure = None;
     let parts: Vec<Attribution> = std::thread::scope(|scope| {
-        let worker = || scan_queue(fs, proc_root, own_ns, wanted, &pids, &next);
+        let worker = || scan_queue(fs, proc_root, wanted, &pids, &next);
         let mut handles = Vec::with_capacity(threads);
         for _ in 1..threads {
             // Thread creation can fail (e.g. process limits); continue with fewer.
@@ -166,7 +174,6 @@ pub(crate) fn scan(
 fn scan_queue(
     fs: &impl ProcFs,
     proc_root: &Path,
-    own_ns: Option<&Path>,
     wanted: &HashSet<u64>,
     pids: &[(u32, OsString)],
     next: &AtomicUsize,
@@ -175,12 +182,12 @@ fn scan_queue(
     while let Some((pid, entry)) = pids.get(next.fetch_add(1, Ordering::Relaxed)) {
         let pid = *pid;
         out.scan.processes += 1;
-        match scan_pid(fs, &proc_root.join(entry), own_ns, wanted) {
+        match scan_pid(fs, &proc_root.join(entry), wanted) {
             PidOutcome::Read {
                 inodes,
                 name,
                 exe,
-                mount_ns,
+                exe_file,
             } => {
                 out.scan.readable += 1;
                 for inode in inodes {
@@ -188,7 +195,7 @@ fn scan_queue(
                         pid,
                         name: name.clone(),
                         exe: exe.clone(),
-                        mount_ns,
+                        exe_file,
                     });
                 }
             }
@@ -199,25 +206,15 @@ fn scan_queue(
     out
 }
 
-fn scan_pid(
-    fs: &impl ProcFs,
-    dir: &Path,
-    own_ns: Option<&Path>,
-    wanted: &HashSet<u64>,
-) -> PidOutcome {
-    match try_scan_pid(fs, dir, own_ns, wanted) {
+fn scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> PidOutcome {
+    match try_scan_pid(fs, dir, wanted) {
         Ok(outcome) => outcome,
         Err(err) if is_gone(&err) => PidOutcome::Vanished,
         Err(_) => PidOutcome::Inaccessible,
     }
 }
 
-fn try_scan_pid(
-    fs: &impl ProcFs,
-    dir: &Path,
-    own_ns: Option<&Path>,
-    wanted: &HashSet<u64>,
-) -> io::Result<PidOutcome> {
+fn try_scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> io::Result<PidOutcome> {
     // List descriptors first: for other users' processes this fails immediately with
     // a permission error, without the cost of reading `stat`.
     let fd_dir = dir.join("fd");
@@ -245,8 +242,8 @@ fn try_scan_pid(
             inodes.push(inode);
         }
     }
-    let (name, exe, mount_ns) = if inodes.is_empty() {
-        (String::new(), Executable::Unknown, MountNamespace::Unknown)
+    let (name, exe, exe_file) = if inodes.is_empty() {
+        (String::new(), Executable::Unknown, None)
     } else {
         let comm = fs.read_small(&dir.join("comm"))?;
         // The executable link is optional information: an unreadable link (e.g. a
@@ -255,15 +252,13 @@ fn try_scan_pid(
             .read_link(&dir.join("exe"))
             .map(|target| parse_exe_link(target.as_os_str().as_bytes()))
             .unwrap_or(Executable::Unknown);
-        let mount_ns = match (own_ns, fs.read_link(&dir.join("ns/mnt"))) {
-            (Some(own), Ok(theirs)) if theirs == own => MountNamespace::Same,
-            (Some(_), Ok(_)) => MountNamespace::Other,
-            _ => MountNamespace::Unknown,
-        };
+        // `stat` follows the link to the running file itself, also when it lives in
+        // another mount namespace.
+        let exe_file = fs.file_id(&dir.join("exe")).ok();
         (
             comm.strip_suffix('\n').unwrap_or(&comm).to_string(),
             exe,
-            mount_ns,
+            exe_file,
         )
     };
     // If the start time changed, the PID now belongs to a different process.
@@ -274,7 +269,7 @@ fn try_scan_pid(
         inodes,
         name,
         exe,
-        mount_ns,
+        exe_file,
     })
 }
 
@@ -395,6 +390,7 @@ mod tests {
         dirs: HashMap<PathBuf, Vec<OsString>>,
         links: HashMap<PathBuf, PathBuf>,
         files: HashMap<PathBuf, Mutex<Vec<String>>>,
+        file_ids: HashMap<PathBuf, FileId>,
         /// Errors returned on every access of a path.
         errors: HashMap<PathBuf, io::ErrorKind>,
         /// Error returned only on the n-th (1-based) access of a path, as a raw OS
@@ -483,6 +479,13 @@ mod tests {
                 values.first().cloned().unwrap_or_default()
             })
         }
+        fn file_id(&self, path: &Path) -> io::Result<FileId> {
+            self.check(path)?;
+            self.file_ids
+                .get(path)
+                .copied()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        }
     }
 
     fn wanted(inodes: &[u64]) -> HashSet<u64> {
@@ -494,7 +497,7 @@ mod tests {
             pid,
             name: name.to_string(),
             exe: crate::model::Executable::Unknown,
-            mount_ns: MountNamespace::Unknown,
+            exe_file: None,
         }
     }
 
@@ -617,14 +620,14 @@ mod tests {
             assert!(inside(i), "comm read outside the guard: {log:?}");
         }
         let exe_reads = positions("exe");
-        assert_eq!(exe_reads.len(), 1, "exe link read once: {log:?}");
-        assert!(inside(exe_reads[0]), "exe read outside the guard: {log:?}");
-        let ns_reads = positions("ns/mnt");
-        assert_eq!(ns_reads.len(), 1, "namespace link read once: {log:?}");
-        assert!(
-            inside(ns_reads[0]),
-            "namespace read outside the guard: {log:?}"
+        assert_eq!(
+            exe_reads.len(),
+            2,
+            "exe link and file read once each: {log:?}"
         );
+        for i in exe_reads {
+            assert!(inside(i), "exe read outside the guard: {log:?}");
+        }
         let links: Vec<usize> = log
             .iter()
             .enumerate()
@@ -779,41 +782,17 @@ mod tests {
     }
 
     #[test]
-    fn mount_namespace_is_compared_with_the_scanners_own() {
-        let mut fs = FakeFs::default();
-        fs.links.insert(
-            PathBuf::from("/proc/self/ns/mnt"),
-            PathBuf::from("mnt:[4026531840]"),
-        );
-        for (pid, inode) in [(5, 10), (6, 20), (7, 30)] {
-            fs.process(pid, "app", &[&format!("socket:[{inode}]")]);
-        }
-        fs.links.insert(
-            PathBuf::from("/proc/5/ns/mnt"),
-            PathBuf::from("mnt:[4026531840]"),
-        );
-        fs.links.insert(
-            PathBuf::from("/proc/6/ns/mnt"),
-            PathBuf::from("mnt:[4026532999]"),
-        );
-        fs.fail("/proc/7/ns/mnt", io::ErrorKind::PermissionDenied);
-        let result = scan(&fs, Path::new("/proc"), &wanted(&[10, 20, 30]));
-        assert_eq!(result.scan.readable, 3, "attribution unaffected");
-        assert_eq!(result.by_inode[&10][0].mount_ns, MountNamespace::Same);
-        assert_eq!(result.by_inode[&20][0].mount_ns, MountNamespace::Other);
-        assert_eq!(result.by_inode[&30][0].mount_ns, MountNamespace::Unknown);
-    }
-
-    #[test]
-    fn unreadable_own_namespace_leaves_every_namespace_unknown() {
+    fn executable_file_identity_is_collected_when_readable() {
         let mut fs = FakeFs::default();
         fs.process(5, "app", &["socket:[10]"]);
-        fs.links.insert(
-            PathBuf::from("/proc/5/ns/mnt"),
-            PathBuf::from("mnt:[4026531840]"),
-        );
-        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
-        assert_eq!(result.by_inode[&10][0].mount_ns, MountNamespace::Unknown);
+        fs.process(6, "app", &["socket:[20]"]);
+        let id = FileId { dev: 2049, ino: 77 };
+        fs.file_ids.insert(PathBuf::from("/proc/5/exe"), id);
+        fs.fail("/proc/6/exe", io::ErrorKind::PermissionDenied);
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10, 20]));
+        assert_eq!(result.scan.readable, 2, "attribution unaffected");
+        assert_eq!(result.by_inode[&10][0].exe_file, Some(id));
+        assert_eq!(result.by_inode[&20][0].exe_file, None);
     }
 
     #[test]

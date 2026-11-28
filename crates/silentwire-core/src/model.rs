@@ -252,22 +252,19 @@ pub struct Process {
     pub name: String,
     /// The executable file (DET-001/DET-002).
     pub exe: Executable,
-    /// Whether the process shares SilentWire's mount namespace (FR-005): its
-    /// executable path is only comparable with host paths if it does.
-    pub mount_ns: MountNamespace,
+    /// Identity of the running executable file (`stat` of `/proc/<pid>/exe`, which
+    /// works across mount namespaces), so FR-005 can check that it is the very file
+    /// found at the expected path on this system. `None` if not readable.
+    pub exe_file: Option<FileId>,
 }
 
-/// A process's mount namespace compared with the scanner's own (`/proc/<pid>/ns/mnt`
-/// against `/proc/self/ns/mnt`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MountNamespace {
-    /// Not readable (same access rules as the executable link) or not collected.
-    Unknown,
-    /// The same mount namespace: paths mean the same files as for SilentWire.
-    Same,
-    /// A different mount namespace (a container, or a namespace created by a user):
-    /// the executable path refers to that namespace's files.
-    Other,
+/// Identity of a file: device and inode number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileId {
+    /// Device number (`st_dev`).
+    pub dev: u64,
+    /// Inode number (`st_ino`).
+    pub ino: u64,
 }
 
 /// Which processes hold a socket (FR-001: zero, one or multiple; never duplicated).

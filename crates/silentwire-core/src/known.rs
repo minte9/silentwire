@@ -1,15 +1,19 @@
 //! Descriptions of known processes (FR-005).
 //!
 //! A fixed, built-in list of common Ubuntu programs. A process is recognised by its
-//! name (`comm`); the description counts as verified only when its executable path
-//! matches one of the entry's expected paths too, because any program can choose its
-//! own name, and only when the process shares SilentWire's mount namespace, because
-//! in another namespace (a container, or one a user created) the same path can name
-//! a different file. The list is data in the program: no files, no network (D8).
+//! name (`comm`). Its description counts as verified only when, in addition, its
+//! executable path matches one of the entry's expected paths and the running file is
+//! the very file found at that path on this system (same device and inode, D66).
+//! Any program can choose its own name, and inside another mount namespace (a
+//! container, or one a user created) the same path text can name a different file.
+//! The list is data in the program; besides the processes' own data, only the
+//! identity (`stat`) of matching expected files is read. No network (D8).
 
+use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
-use crate::model::{Executable, MountNamespace, Process};
+use crate::model::{Executable, FileId, Process};
 use crate::text::quoted_path;
 
 /// A program in the built-in list.
@@ -27,19 +31,16 @@ pub struct KnownProcess {
 /// How a process matched the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recognition {
-    /// Name and executable path match, in SilentWire's mount namespace.
-    Verified {
-        /// The matching entry.
-        entry: &'static KnownProcess,
-        /// The file was replaced or removed while the process runs.
-        deleted: bool,
-    },
-    /// The name matches, but the executable path or the mount namespace is not
-    /// readable.
+    /// Name and path match, and the running file is the file at that path.
+    Verified(&'static KnownProcess),
+    /// The name matches, but the executable path or file is not readable.
     NameOnly(&'static KnownProcess),
-    /// Name and path match, but the process runs in another mount namespace, where
-    /// the path can name a different file.
-    OtherNamespace(&'static KnownProcess),
+    /// Name and path match, but the file was replaced or removed while the process
+    /// runs (usually an update), so it cannot be compared.
+    Replaced(&'static KnownProcess),
+    /// Name and path match, but the running file is not the file at that path on
+    /// this system (for example inside a container).
+    DifferentFile(&'static KnownProcess),
     /// The name matches, but the executable runs from somewhere else.
     UnexpectedPath {
         /// The entry whose name matched.
@@ -49,52 +50,95 @@ pub enum Recognition {
     },
 }
 
-/// Recognises `process`, or `None` if its name is not in the list.
-pub fn recognize(process: &Process) -> Option<Recognition> {
-    let entry = KNOWN_PROCESSES.iter().find(|k| k.name == process.name)?;
-    Some(match &process.exe {
-        Executable::Unknown => Recognition::NameOnly(entry),
-        Executable::Path { path, deleted } => {
-            if !entry.paths.iter().any(|p| path_matches(p, path)) {
-                Recognition::UnexpectedPath {
-                    entry,
-                    path: Arc::clone(path),
-                }
-            } else {
-                match process.mount_ns {
-                    MountNamespace::Same => Recognition::Verified {
-                        entry,
-                        deleted: *deleted,
-                    },
-                    MountNamespace::Other => Recognition::OtherNamespace(entry),
-                    MountNamespace::Unknown => Recognition::NameOnly(entry),
-                }
-            }
+/// Finds the identity of the file at a path, `None` if it does not exist.
+type Lookup = Box<dyn Fn(&str) -> Option<FileId>>;
+
+/// Identities of expected files on this system, looked up once per path. Create one
+/// per snapshot, so that updated files are seen at the next refresh.
+pub struct FileIds {
+    lookup: Lookup,
+    cache: HashMap<Arc<str>, Option<FileId>>,
+}
+
+impl FileIds {
+    /// Looks files up with `stat` in SilentWire's own mount namespace.
+    pub fn new() -> FileIds {
+        FileIds::with_lookup(|path| {
+            std::fs::metadata(path).ok().map(|m| FileId {
+                dev: m.dev(),
+                ino: m.ino(),
+            })
+        })
+    }
+
+    /// Uses `lookup` instead of the file system (tests).
+    pub fn with_lookup(lookup: impl Fn(&str) -> Option<FileId> + 'static) -> FileIds {
+        FileIds {
+            lookup: Box::new(lookup),
+            cache: HashMap::new(),
         }
+    }
+
+    fn get(&mut self, path: &Arc<str>) -> Option<FileId> {
+        if let Some(id) = self.cache.get(path) {
+            return *id;
+        }
+        let id = (self.lookup)(path);
+        self.cache.insert(Arc::clone(path), id);
+        id
+    }
+}
+
+impl Default for FileIds {
+    fn default() -> FileIds {
+        FileIds::new()
+    }
+}
+
+/// Recognises `process`, or `None` if its name is not in the list. Only a path that
+/// matches an expected pattern is looked up in `files`.
+pub fn recognize(process: &Process, files: &mut FileIds) -> Option<Recognition> {
+    let entry = KNOWN_PROCESSES.iter().find(|k| k.name == process.name)?;
+    let Executable::Path { path, deleted } = &process.exe else {
+        return Some(Recognition::NameOnly(entry));
+    };
+    if !entry.paths.iter().any(|p| path_matches(p, path)) {
+        return Some(Recognition::UnexpectedPath {
+            entry,
+            path: Arc::clone(path),
+        });
+    }
+    if *deleted {
+        return Some(Recognition::Replaced(entry));
+    }
+    let Some(running) = process.exe_file else {
+        return Some(Recognition::NameOnly(entry));
+    };
+    Some(if files.get(path) == Some(running) {
+        Recognition::Verified(entry)
+    } else {
+        Recognition::DifferentFile(entry)
     })
 }
 
 /// Hover text for a recognition, ready for display: the actual path is escaped and
 /// shortened; everything else is constant text.
 pub fn explanation(recognition: &Recognition) -> String {
+    let qualified = |entry: &KnownProcess, qualifier: &str| {
+        format!("{} ({qualifier}): {}", entry.name, entry.description)
+    };
     match *recognition {
-        Recognition::Verified { entry, deleted } => {
-            let mut text = format!("{}: {}", entry.name, entry.description);
-            if deleted {
-                text.push_str(
-                    " Note: its program file was replaced or removed while it runs, \
-                     usually by an update; restarting it uses the current file.",
-                );
-            }
-            text
-        }
-        Recognition::NameOnly(entry) => format!(
-            "{} (identified by name only, not verified): {}",
-            entry.name, entry.description
+        Recognition::Verified(entry) => format!("{}: {}", entry.name, entry.description),
+        Recognition::NameOnly(entry) => qualified(entry, "identified by name only, not verified"),
+        Recognition::Replaced(entry) => qualified(
+            entry,
+            "not verified: its program file was replaced or removed while it runs, \
+             usually by an update; restarting it uses the current file",
         ),
-        Recognition::OtherNamespace(entry) => format!(
-            "{} (runs in a separate container or namespace, not verified): {}",
-            entry.name, entry.description
+        Recognition::DifferentFile(entry) => qualified(
+            entry,
+            "not verified: it runs a different file than the one at this path on this \
+             system, for example inside a container",
         ),
         Recognition::UnexpectedPath { entry, ref path } => {
             let expected: Vec<String> = entry.paths.iter().map(|p| format!("`{p}`")).collect();
@@ -349,11 +393,23 @@ pub const KNOWN_PROCESSES: &[KnownProcess] = &[
 mod tests {
     use super::*;
 
+    const ID: FileId = FileId { dev: 2049, ino: 7 };
+
+    /// Every expected path "exists" as file `ID`; nothing else exists.
+    fn files() -> FileIds {
+        FileIds::with_lookup(|path| {
+            KNOWN_PROCESSES
+                .iter()
+                .any(|k| k.paths.iter().any(|p| path_matches(p, path)))
+                .then_some(ID)
+        })
+    }
+
     fn process(name: &str, exe: Executable) -> Process {
         Process {
             pid: 1,
             name: name.into(),
-            mount_ns: MountNamespace::Same,
+            exe_file: Some(ID),
             exe,
         }
     }
@@ -369,42 +425,61 @@ mod tests {
         KNOWN_PROCESSES.iter().find(|k| k.name == name).unwrap()
     }
 
-    #[test]
-    fn name_and_path_match_is_verified() {
-        let p = process("avahi-daemon", at("/usr/sbin/avahi-daemon", false));
-        let r = recognize(&p).unwrap();
-        assert_eq!(
-            r,
-            Recognition::Verified {
-                entry: entry("avahi-daemon"),
-                deleted: false
-            }
-        );
-        let text = explanation(&r);
-        assert!(text.starts_with("avahi-daemon: Local network discovery"));
-        assert!(!text.contains("Note:"));
+    fn recognized(p: &Process) -> Recognition {
+        recognize(p, &mut files()).unwrap()
     }
 
     #[test]
-    fn deleted_but_matching_path_is_verified_with_note() {
-        let p = process("sshd", at("/usr/sbin/sshd", true));
-        let r = recognize(&p).unwrap();
-        assert!(matches!(r, Recognition::Verified { deleted: true, .. }));
+    fn same_name_path_and_file_is_verified() {
+        let r = recognized(&process(
+            "avahi-daemon",
+            at("/usr/sbin/avahi-daemon", false),
+        ));
+        assert_eq!(r, Recognition::Verified(entry("avahi-daemon")));
+        assert!(explanation(&r).starts_with("avahi-daemon: Local network discovery"));
+    }
+
+    #[test]
+    fn different_file_at_the_expected_path_is_not_verified() {
+        // E.g. a container's own /usr/sbin/sshd, or a file from another namespace.
+        let p = Process {
+            exe_file: Some(FileId { dev: 2049, ino: 8 }),
+            ..process("sshd", at("/usr/sbin/sshd", false))
+        };
+        let r = recognized(&p);
+        assert_eq!(r, Recognition::DifferentFile(entry("sshd")));
+        assert!(
+            explanation(&r).starts_with(
+                "sshd (not verified: it runs a different file than the one at this path"
+            )
+        );
+        // Also when the expected file does not exist on this system.
+        let r = recognize(&p, &mut FileIds::with_lookup(|_| None)).unwrap();
+        assert_eq!(r, Recognition::DifferentFile(entry("sshd")));
+    }
+
+    #[test]
+    fn replaced_program_file_is_not_verified() {
+        let r = recognized(&process("sshd", at("/usr/sbin/sshd", true)));
+        assert_eq!(r, Recognition::Replaced(entry("sshd")));
         assert!(explanation(&r).contains("replaced or removed while it runs"));
     }
 
     #[test]
-    fn unreadable_path_is_name_only() {
-        let p = process("cupsd", Executable::Unknown);
-        let r = recognize(&p).unwrap();
+    fn unreadable_path_or_file_is_name_only() {
+        let r = recognized(&process("cupsd", Executable::Unknown));
         assert_eq!(r, Recognition::NameOnly(entry("cupsd")));
         assert!(explanation(&r).starts_with("cupsd (identified by name only, not verified): "));
+        let p = Process {
+            exe_file: None,
+            ..process("cupsd", at("/usr/sbin/cupsd", false))
+        };
+        assert_eq!(recognized(&p), Recognition::NameOnly(entry("cupsd")));
     }
 
     #[test]
     fn other_path_is_unexpected_and_shows_no_description() {
-        let p = process("sshd", at("/tmp/x", false));
-        let r = recognize(&p).unwrap();
+        let r = recognized(&process("sshd", at("/tmp/x", false)));
         assert_eq!(
             r,
             Recognition::UnexpectedPath {
@@ -422,69 +497,66 @@ mod tests {
     }
 
     #[test]
+    fn only_matching_paths_are_looked_up_and_each_once() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&seen);
+        let mut files = FileIds::with_lookup(move |path| {
+            log.borrow_mut().push(path.to_string());
+            Some(ID)
+        });
+        for path in ["/tmp/x", "/usr/sbin/sshd", "/usr/sbin/sshd"] {
+            recognize(&process("sshd", at(path, false)), &mut files);
+        }
+        recognize(&process("my-tool", at("/usr/bin/x", false)), &mut files);
+        assert_eq!(*seen.borrow(), ["/usr/sbin/sshd"]);
+    }
+
+    #[test]
     fn unexpected_path_is_escaped_and_shortened() {
         let long = format!("/tmp/{}\u{1b}[2J`x", "a".repeat(400));
-        let p = process("sshd", at(&long, false));
-        let text = explanation(&recognize(&p).unwrap());
+        let text = explanation(&recognized(&process("sshd", at(&long, false))));
         assert!(!text.contains('\u{1b}'));
         assert!(text.contains('…'));
         assert!(text.len() < 600);
         // Backticks in the path cannot close the quotation early.
         let p = process("sshd", at("/tmp/a` (expected `/usr/sbin/sshd", false));
-        let text = explanation(&recognize(&p).unwrap());
+        let text = explanation(&recognized(&p));
         assert!(text.contains("/tmp/a\\u{60} (expected \\u{60}/usr/sbin/sshd`"));
     }
 
     #[test]
-    fn matching_path_in_another_namespace_is_not_verified() {
-        let p = Process {
-            mount_ns: MountNamespace::Other,
-            ..process("sshd", at("/usr/sbin/sshd", false))
-        };
-        let r = recognize(&p).unwrap();
-        assert_eq!(r, Recognition::OtherNamespace(entry("sshd")));
-        assert!(explanation(&r).starts_with(
-            "sshd (runs in a separate container or namespace, not verified): OpenSSH"
-        ));
-
-        let p = Process {
-            mount_ns: MountNamespace::Unknown,
-            ..process("sshd", at("/usr/sbin/sshd", false))
-        };
-        assert_eq!(recognize(&p), Some(Recognition::NameOnly(entry("sshd"))));
-
-        // A wrong path stays a warning in any namespace.
-        let p = Process {
-            mount_ns: MountNamespace::Other,
-            ..process("sshd", at("/tmp/x", false))
-        };
-        assert!(matches!(
-            recognize(&p),
-            Some(Recognition::UnexpectedPath { .. })
-        ));
-    }
-
-    #[test]
     fn unlisted_and_differently_cased_names_are_not_recognised() {
-        assert_eq!(recognize(&process("my-tool", Executable::Unknown)), None);
-        assert_eq!(recognize(&process("SSHD", Executable::Unknown)), None);
-        assert_eq!(recognize(&process("sshd ", Executable::Unknown)), None);
+        for name in ["my-tool", "SSHD", "sshd "] {
+            assert_eq!(
+                recognize(&process(name, Executable::Unknown), &mut files()),
+                None
+            );
+        }
     }
 
     #[test]
-    fn both_lib_layouts_and_snap_revisions_match() {
-        for path in [
-            "/lib/systemd/systemd-resolved",
-            "/usr/lib/systemd/systemd-resolved",
+    fn layouts_snap_revisions_and_added_paths_match() {
+        for (name, path) in [
+            ("systemd-resolve", "/lib/systemd/systemd-resolved"),
+            ("systemd-resolve", "/usr/lib/systemd/systemd-resolved"),
+            ("firefox", "/snap/firefox/4793/usr/lib/firefox/firefox"),
+            ("Socket Process", "/usr/lib/firefox/firefox"),
+            ("snapd", "/usr/lib/snapd/snapd"),
+            ("snapd", "/snap/snapd/21759/usr/lib/snapd/snapd"),
+            ("snapd", "/snap/core/17292/usr/lib/snapd/snapd"),
+            ("packagekitd", "/usr/libexec/packagekitd"),
+            ("chrome", "/opt/google/chrome-beta/chrome"),
+            ("chrome", "/opt/google/chrome-unstable/chrome"),
+            (
+                "chrome",
+                "/snap/chromium/3583/usr/lib/chromium-browser/chrome",
+            ),
         ] {
-            let p = process("systemd-resolve", at(path, false));
-            assert!(matches!(recognize(&p), Some(Recognition::Verified { .. })));
+            let r = recognized(&process(name, at(path, false)));
+            assert_eq!(r, Recognition::Verified(entry(name)), "{path}");
         }
-        let p = process(
-            "firefox",
-            at("/snap/firefox/4793/usr/lib/firefox/firefox", false),
-        );
-        assert!(matches!(recognize(&p), Some(Recognition::Verified { .. })));
     }
 
     #[test]

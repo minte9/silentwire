@@ -88,10 +88,10 @@ reused across snapshots so the username cache persists.
 - Each socket carries `Processes`: `NotAttributable` (no inode), `Unobserved` (shown
   as unknown) or `Observed` (PID, name and executable path, sorted by PID). The
   executable link is read as raw bytes (invalid UTF-8 replaced, path kept); an
-  unreadable link leaves the path unknown without affecting attribution. The mount
-  namespace link (`/proc/<pid>/ns/mnt`) is compared with the scanner's own
-  (`/proc/self/ns/mnt`) and recorded as `MountNamespace::Same`, `Other` or `Unknown`
-  (FR-005, D65); it is read inside the same start-time guard. The snapshot reports scan
+  unreadable link leaves the path unknown without affecting attribution. The identity
+  of the running executable file (`stat` of `/proc/<pid>/exe`: device and inode,
+  `FileId`; this reaches the file itself even in another mount namespace) is read
+  inside the same start-time guard (FR-005, D66). The snapshot reports scan
   statistics (`ProcessScan`: found, readable, inaccessible, vanished).
 - The scan costs one `readlink` per open descriptor of every readable process (about
   4,400–5,500 on the reference desktop). Up to 4 threads take processes from a shared
@@ -135,16 +135,19 @@ reused across snapshots so the username cache persists.
 
 - A constant list of common Ubuntu programs: name (`comm`), expected executable
   paths (exact, or with one `*` segment for snap revisions) and a description.
-- `recognize(&Process)` matches the name exactly, then the path, then the mount
-  namespace: `Verified` (path matches in SilentWire's own mount namespace; may be
-  deleted), `OtherNamespace` (path matches in another mount namespace, where it can
-  name a different file, D65), `NameOnly` (path or namespace unknown) or
-  `UnexpectedPath`.
+- `recognize(&Process, &mut FileIds)` matches the name exactly, then the path, then
+  the file: `Verified` (the running file is the file at that path on this system,
+  same device and inode, D66), `DifferentFile` (another file, e.g. in a container),
+  `Replaced` (the file was deleted while running), `NameOnly` (path or file identity
+  unknown) or `UnexpectedPath`. `FileIds` `stat`s a matching expected path at most
+  once per snapshot; nothing else is read.
   `explanation` turns the result into display-ready text; the only untrusted value,
   the actual path, is escaped and shortened like detection paths.
 - Informational only: no finding, no effect on filters or detection (D62). The view
-  appends the distinct explanations (at most 5) to the process cell's hover text,
-  once per snapshot on the collector thread.
+  appends the distinct explanations to the process cell's hover text, once per
+  snapshot on the collector thread: unexpected locations and different files first
+  (taken from all processes of the socket), then descriptions of the listed
+  processes, at most 5 in total, then "and N more descriptions or warnings".
 
 ### 2.5 Text escaping (`silentwire-core::text`)
 
@@ -204,9 +207,9 @@ reused across snapshots so the username cache persists.
   action `org.silentwire.show-all-processes`). The wrapper runs `setpriv` to become
   `nobody` with only `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE`, an otherwise empty
   bounding set, no supplementary groups and `no_new_privs`, then the helper.
-- **Protocol** (`silentwire_core::helper_protocol`, version `SWH2` since M8, D65):
+- **Protocol** (`silentwire_core::helper_protocol`, version `SWH2` since M8, D66):
   text lines; names, paths and failure texts hex-encoded; each process entry carries
-  its mount namespace compared with the helper's own (same, other, unknown); a start message with the helper's UID and capability
+  its executable file's identity (device and inode, or unknown); a start message with the helper's UID and capability
   mask; sequence-numbered responses; limits on line length (32 KiB), entries
   (200,000) and response size (32 MiB). The helper writes line by line and stays
   within the limits itself, reporting a cut in the failure text (shown as a warning)

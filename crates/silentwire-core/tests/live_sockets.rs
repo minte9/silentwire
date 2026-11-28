@@ -262,12 +262,23 @@ fn exe_of(pid: u32) -> silentwire_core::Executable {
     }
 }
 
+/// Identity of the file a path refers to, computed independently of the library.
+fn file_id(path: &str) -> Option<silentwire_core::FileId> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| silentwire_core::FileId {
+            dev: m.dev(),
+            ino: m.ino(),
+        })
+}
+
 fn my_process() -> silentwire_core::Process {
     let name = std::fs::read_to_string("/proc/self/comm").unwrap();
     silentwire_core::Process {
         pid: std::process::id(),
         name: name.trim_end_matches('\n').to_string(),
-        mount_ns: silentwire_core::MountNamespace::Same,
+        exe_file: file_id("/proc/self/exe"),
         exe: exe_of(std::process::id()),
     }
 }
@@ -333,6 +344,7 @@ fn socket_shared_with_child_process_is_listed_once_with_both_processes() {
     }
 
     let child_exe = exe_of(child_pid);
+    let child_file = file_id(&format!("/proc/{child_pid}/exe"));
     let snapshot = Collector::new().snapshot();
     drop(child);
 
@@ -343,7 +355,7 @@ fn socket_shared_with_child_process_is_listed_once_with_both_processes() {
         silentwire_core::Process {
             pid: child_pid,
             name: "sleep".to_string(),
-            mount_ns: silentwire_core::MountNamespace::Same,
+            exe_file: child_file,
             exe: child_exe,
         },
     ];
@@ -354,37 +366,50 @@ fn socket_shared_with_child_process_is_listed_once_with_both_processes() {
     );
 }
 
-/// FR-005: a process in another mount namespace (here an unprivileged user and mount
-/// namespace, as any user can create on Ubuntu 20.04) is reported as such.
+/// FR-005 (D66): a file mounted over a system path inside an unprivileged user and
+/// mount namespace (as any user can do on Ubuntu 20.04) shows the system path as its
+/// executable, but its file identity differs from the system file. The identity is
+/// read with `stat` on `/proc/<pid>/exe`, which reaches the running file itself.
 #[test]
-fn process_in_another_mount_namespace_is_marked_other() {
+fn file_mounted_over_a_system_path_has_a_different_identity() {
     use std::os::fd::OwnedFd;
     use std::process::{Command, Stdio};
+
+    let sleep = std::fs::canonicalize("/bin/sleep").unwrap();
+    let sleep = sleep.to_str().unwrap().to_string();
+    let dir = std::env::temp_dir().join(format!("silentwire-ns-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join("sleep");
+    std::fs::copy(&sleep, &copy).unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let shared: OwnedFd = listener.try_clone().unwrap().into();
-    let Ok(child) = Command::new("unshare")
-        .args(["--user", "--map-root-user", "--mount", "sleep", "30"])
+    let script = format!(
+        "mount --bind '{}' '{sleep}' && exec '{sleep}' 30",
+        copy.display()
+    );
+    let spawned = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--mount", "sh", "-c", &script])
         .stdin(Stdio::from(shared))
         .stderr(Stdio::null())
-        .spawn()
-    else {
+        .spawn();
+    let Ok(child) = spawned else {
+        let _ = std::fs::remove_dir_all(&dir);
         eprintln!("skipping: unshare not available");
         return;
     };
     let child = ChildGuard(child);
     let child_pid = child.0.id();
-    let own_ns = std::fs::read_link("/proc/self/ns/mnt").unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let comm = std::fs::read_to_string(format!("/proc/{child_pid}/comm")).unwrap_or_default();
-        let ns = std::fs::read_link(format!("/proc/{child_pid}/ns/mnt")).ok();
-        if comm.trim() == "sleep" && ns.is_some_and(|ns| ns != own_ns) {
+        if comm.trim() == "sleep" {
             break;
         }
         if Instant::now() > deadline {
-            eprintln!("skipping: unprivileged namespaces are not available here");
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!("skipping: unprivileged user and mount namespaces are not available");
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -392,20 +417,31 @@ fn process_in_another_mount_namespace_is_marked_other() {
 
     let snapshot = Collector::new().snapshot();
     drop(child);
+    let _ = std::fs::remove_dir_all(&dir);
 
     let found = find(&snapshot, Protocol::Tcp, addr, None);
     assert_eq!(found.len(), 1, "{found:?}");
     let silentwire_core::Processes::Observed(processes) = &found[0].processes else {
         panic!("processes expected: {found:?}");
     };
+    let theirs = processes.iter().find(|p| p.pid == child_pid);
+    let theirs = theirs.unwrap_or_else(|| panic!("child not attributed: {processes:?}"));
+    // The path text is the system path ...
+    assert_eq!(
+        theirs.exe,
+        silentwire_core::Executable::Path {
+            path: sleep.as_str().into(),
+            deleted: false
+        }
+    );
+    // ... but the running file is the copy, not the system file.
+    let running = theirs.exe_file.expect("identity readable for own process");
+    assert_ne!(Some(running), file_id(&sleep));
     let mine = processes
         .iter()
         .find(|p| p.pid == std::process::id())
         .unwrap();
-    assert_eq!(mine.mount_ns, silentwire_core::MountNamespace::Same);
-    let theirs = processes.iter().find(|p| p.pid == child_pid);
-    let theirs = theirs.unwrap_or_else(|| panic!("child not attributed: {processes:?}"));
-    assert_eq!(theirs.mount_ns, silentwire_core::MountNamespace::Other);
+    assert_eq!(mine.exe_file, file_id("/proc/self/exe"));
 }
 
 #[test]
