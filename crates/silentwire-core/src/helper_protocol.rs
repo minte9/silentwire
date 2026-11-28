@@ -109,42 +109,90 @@ pub fn parse_ready(line: &[u8]) -> Result<Ready, ProtocolError> {
     })
 }
 
-/// One response, with newlines. Entries are sorted by inode and PID, so equal input
-/// gives equal output. Over-long strings are cut at a character boundary.
+/// Room kept free in a response for the `BEGIN` and `END` lines.
+const FRAME_OVERHEAD: usize = 4096;
+
+/// One response, with newlines (see [`write_frame`]).
 pub fn encode_frame(sequence: u64, system: &SystemProcesses) -> Vec<u8> {
+    let mut out = Vec::new();
+    // Writing to a Vec cannot fail.
+    let _ = write_frame(&mut out, sequence, system);
+    out
+}
+
+/// Writes one response line by line, without building it in memory. Entries are
+/// sorted by inode and PID, so equal input gives equal output. Over-long strings are
+/// cut at a character boundary. The response always stays within the receiver's
+/// limits ([`MAX_ENTRIES`], [`MAX_FRAME_BYTES`]): entries beyond them are left out and
+/// the cut is reported in the failure text, so the window gets partial data and a
+/// warning instead of a rejected response.
+pub fn write_frame(
+    out: &mut impl std::io::Write,
+    sequence: u64,
+    system: &SystemProcesses,
+) -> std::io::Result<()> {
+    let mut inodes: Vec<&u64> = system.by_inode.keys().collect();
+    inodes.sort();
+    let entries = || {
+        inodes.iter().flat_map(|inode| {
+            system
+                .by_inode
+                .get(*inode)
+                .into_iter()
+                .flatten()
+                .map(move |process| (**inode, process))
+        })
+    };
+
+    // First pass: how many entries fit.
+    let total = entries().count();
+    let mut allowed = 0usize;
+    let mut bytes = FRAME_OVERHEAD;
+    for (inode, process) in entries() {
+        let len = entry_line(inode, process).len();
+        if allowed == MAX_ENTRIES || bytes + len > MAX_FRAME_BYTES {
+            break;
+        }
+        bytes += len;
+        allowed += 1;
+    }
+
     let scan = &system.scan;
-    let failure = match &scan.failure {
+    let mut failure = scan.failure.clone();
+    if allowed < total {
+        let cut = format!("response limited to {allowed} of {total} process entries");
+        failure = Some(match failure {
+            Some(other) => format!("{cut}; {other}"),
+            None => cut,
+        });
+    }
+    let failure = match &failure {
         Some(text) => format!("F{}", hex(truncated(text, MAX_FAILURE_BYTES).as_bytes())),
         None => "-".to_string(),
     };
-    let mut out = format!(
-        "{VERSION} BEGIN {sequence} {} {} {} {} {failure}\n",
+    writeln!(
+        out,
+        "{VERSION} BEGIN {sequence} {} {} {} {} {failure}",
         scan.processes, scan.readable, scan.inaccessible, scan.vanished
-    )
-    .into_bytes();
-    let mut inodes: Vec<&u64> = system.by_inode.keys().collect();
-    inodes.sort();
-    let mut entries = 0usize;
-    for inode in inodes {
-        let Some(processes) = system.by_inode.get(inode) else {
-            continue;
-        };
-        for process in processes {
-            let exe = match &process.exe {
-                Executable::Unknown => "U".to_string(),
-                Executable::Path { path, deleted } => format!(
-                    "{}{}",
-                    if *deleted { 'D' } else { 'F' },
-                    hex(truncated(path, MAX_PATH_BYTES).as_bytes())
-                ),
-            };
-            let name = hex(truncated(&process.name, MAX_NAME_BYTES).as_bytes());
-            out.extend_from_slice(format!("P {inode} {} N{name} {exe}\n", process.pid).as_bytes());
-            entries += 1;
-        }
+    )?;
+    for (inode, process) in entries().take(allowed) {
+        out.write_all(entry_line(inode, process).as_bytes())?;
     }
-    out.extend_from_slice(format!("{VERSION} END {sequence} {entries}\n").as_bytes());
-    out
+    writeln!(out, "{VERSION} END {sequence} {allowed}")
+}
+
+/// One `P` line, with newline.
+fn entry_line(inode: u64, process: &Process) -> String {
+    let exe = match &process.exe {
+        Executable::Unknown => "U".to_string(),
+        Executable::Path { path, deleted } => format!(
+            "{}{}",
+            if *deleted { 'D' } else { 'F' },
+            hex(truncated(path, MAX_PATH_BYTES).as_bytes())
+        ),
+    };
+    let name = hex(truncated(&process.name, MAX_NAME_BYTES).as_bytes());
+    format!("P {inode} {} N{name} {exe}\n", process.pid)
 }
 
 /// Decodes one response line by line, enforcing the limits.
@@ -152,6 +200,7 @@ pub fn encode_frame(sequence: u64, system: &SystemProcesses) -> Vec<u8> {
 pub struct FrameDecoder {
     sequence: u64,
     begun: bool,
+    finished: bool,
     bytes: usize,
     entries: usize,
     system: SystemProcesses,
@@ -163,6 +212,7 @@ impl FrameDecoder {
         FrameDecoder {
             sequence,
             begun: false,
+            finished: false,
             bytes: 0,
             entries: 0,
             system: SystemProcesses::default(),
@@ -170,8 +220,12 @@ impl FrameDecoder {
     }
 
     /// Takes the next line (without newline). Returns the decoded processes after the
-    /// `END` line, `None` before it. After an error, the decoder must not be reused.
+    /// `END` line, `None` before it. After an error or the `END` line, every further
+    /// line is an error.
     pub fn push_line(&mut self, line: &[u8]) -> Result<Option<SystemProcesses>, ProtocolError> {
+        if self.finished {
+            return Err(ProtocolError("data after the end of the response"));
+        }
         if line.len() > MAX_LINE_BYTES {
             return Err(ProtocolError("response line too long"));
         }
@@ -189,6 +243,7 @@ impl FrameDecoder {
             return Ok(None);
         }
         self.end(line)?;
+        self.finished = true;
         let mut system = std::mem::take(&mut self.system);
         for processes in system.by_inode.values_mut() {
             processes.sort_by_key(|p| p.pid);
@@ -344,9 +399,6 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Strict lowercase hex decoding; `None` for odd length or other characters.
 fn unhex(text: &[u8]) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
     let value = |c: u8| match c {
         b'0'..=b'9' => Some(c - b'0'),
         b'a'..=b'f' => Some(c - b'a' + 10),
@@ -582,5 +634,75 @@ mod tests {
                       CapInh:\t0000000000080004\nCapEff:\t0000000000080004\n";
         assert_eq!(ready_from_status(status), Some(ready));
         assert_eq!(ready_from_status("Uid:\t1\t1\t1\t1\n"), None);
+    }
+
+    #[test]
+    fn encoder_stays_within_the_entry_limit_and_reports_the_cut() {
+        let mut system = SystemProcesses::default();
+        let many: Vec<Process> = (1..=(MAX_ENTRIES as u32 + 5))
+            .map(|pid| process(pid, "w", Executable::Unknown))
+            .collect();
+        system.by_inode.insert(9, many);
+        let decoded = decode(1, &encode_frame(1, &system)).unwrap().unwrap();
+        assert_eq!(decoded.by_inode[&9].len(), MAX_ENTRIES);
+        let failure = decoded.scan.failure.unwrap();
+        assert!(
+            failure.starts_with(&format!(
+                "response limited to {MAX_ENTRIES} of {} process entries",
+                MAX_ENTRIES + 5
+            )),
+            "{failure}"
+        );
+    }
+
+    #[test]
+    fn encoder_stays_within_the_byte_limit() {
+        // Long paths reach the byte limit long before the entry limit.
+        let path: String = "/".to_string() + &"p".repeat(4000);
+        let mut system = SystemProcesses::default();
+        let many: Vec<Process> = (1..=5000)
+            .map(|pid| {
+                process(
+                    pid,
+                    "w",
+                    Executable::Path {
+                        path: path.as_str().into(),
+                        deleted: false,
+                    },
+                )
+            })
+            .collect();
+        system.by_inode.insert(9, many);
+        let bytes = encode_frame(1, &system);
+        assert!(bytes.len() <= MAX_FRAME_BYTES);
+        let decoded = decode(1, &bytes).unwrap().unwrap();
+        assert!(decoded.by_inode[&9].len() < 5000);
+        assert!(
+            decoded
+                .scan
+                .failure
+                .unwrap()
+                .starts_with("response limited to")
+        );
+    }
+
+    #[test]
+    fn decoder_rejects_oversized_responses_and_data_after_the_end() {
+        let mut decoder = FrameDecoder::new(1);
+        decoder.push_line(b"SWH1 BEGIN 1 1 1 0 0 -").unwrap();
+        let line = format!("P 5 7 N61 F{}", "61".repeat(MAX_PATH_BYTES));
+        let mut result = Ok(None);
+        for _ in 0..(MAX_FRAME_BYTES / line.len() + 2) {
+            result = decoder.push_line(line.as_bytes());
+            if result.is_err() {
+                break;
+            }
+        }
+        assert_eq!(result, Err(ProtocolError("response too large")));
+
+        let mut decoder = FrameDecoder::new(1);
+        decoder.push_line(b"SWH1 BEGIN 1 1 1 0 0 -").unwrap();
+        assert!(decoder.push_line(b"SWH1 END 1 0").unwrap().is_some());
+        assert!(decoder.push_line(b"SWH1 END 1 0").is_err());
     }
 }

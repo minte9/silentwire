@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use silentwire_core::helper_protocol::HELPER_CAPABILITIES;
 use silentwire_core::{Collector, Snapshot, SystemProcesses};
 use silentwire_helper::client::{HelperError, HelperProcess};
 
@@ -19,8 +20,10 @@ use crate::worker::SnapshotSource;
 pub const PKEXEC: &str = "/usr/bin/pkexec";
 /// The installed wrapper; the polkit policy names this exact path.
 pub const WRAPPER: &str = "/usr/lib/silentwire/silentwire-helper-start";
-/// Longest wait for one answer from the helper.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest wait for one answer from the helper. Below the stall warning threshold
+/// (6 s), so a hung helper ends the session before the window looks stalled; Stop and
+/// window close wait at most this long (plus 0.5 s for the exit status).
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// What the window shows about the helper. Messages contain no data from the helper.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -46,26 +49,31 @@ pub enum HelperCommand {
 }
 
 type Launcher = Box<dyn FnMut() -> Result<HelperProcess, HelperError> + Send>;
+/// Checks the started helper's process (by PID); `Err` explains what is wrong.
+type Verifier = Box<dyn Fn(u32) -> Result<(), String> + Send>;
 
 /// The helper's life cycle as seen by the collector thread.
 pub struct HelperSession {
     process: Option<HelperProcess>,
     state: HelperState,
     launch: Launcher,
+    verify: Verifier,
 }
 
 impl HelperSession {
-    /// Session that starts the installed helper through pkexec.
+    /// Session that starts the installed helper through pkexec and verifies its
+    /// restricted identity from `/proc` (not from what the helper says).
     pub fn installed() -> Self {
-        HelperSession::with_launcher(Box::new(launch_installed))
+        HelperSession::new(Box::new(launch_installed), Box::new(verify_installed))
     }
 
-    /// Session with a custom launcher (tests).
-    pub fn with_launcher(launch: Launcher) -> Self {
+    /// Session with a custom launcher and verifier (tests).
+    pub fn new(launch: Launcher, verify: Verifier) -> Self {
         HelperSession {
             process: None,
             state: HelperState::Off,
             launch,
+            verify,
         }
     }
 
@@ -105,7 +113,22 @@ impl HelperSession {
             return;
         };
         match process.poll_ready() {
-            Ok(Some(_)) => self.state = HelperState::Active,
+            Ok(Some(_)) => {
+                let verified = process
+                    .pid()
+                    .ok_or_else(|| "process ID unknown".to_string())
+                    .and_then(|pid| (self.verify)(pid));
+                match verified {
+                    Ok(()) => self.state = HelperState::Active,
+                    Err(problem) => {
+                        self.process = None;
+                        self.state = HelperState::Ended(format!(
+                            "The helper was stopped because it does not have the expected \
+                             restricted rights ({problem}). Showing your own processes only."
+                        ));
+                    }
+                }
+            }
             Ok(None) => {}
             Err(err) => {
                 self.process = None;
@@ -136,9 +159,15 @@ impl HelperSession {
 
 fn start_failed(err: &HelperError) -> String {
     match err {
-        HelperError::Cancelled | HelperError::NotAuthorized => {
+        HelperError::Cancelled => {
             "Administrator access was not granted; showing your own processes only.".into()
         }
+        HelperError::NotAuthorized => "Administrator access was not granted, or the helper \
+             could not be started; showing your own processes only."
+            .into(),
+        HelperError::Exited(Some(70)) => "Could not show all processes: the installed helper \
+             is incomplete (reinstall SilentWire). Showing your own processes only."
+            .into(),
         HelperError::Spawn(std::io::ErrorKind::NotFound) => {
             "Showing all processes is available only in the installed package.".into()
         }
@@ -157,6 +186,47 @@ fn launch_installed() -> Result<HelperProcess, HelperError> {
     let mut command = Command::new(PKEXEC);
     command.arg(WRAPPER);
     HelperProcess::spawn(command)
+}
+
+/// Reads the helper's identity from `/proc/<pid>/status` (world-readable).
+fn verify_installed(pid: u32) -> Result<(), String> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .map_err(|e| format!("status unreadable: {}", e.kind()))?;
+    check_status(&status)
+}
+
+/// The helper must run with no user ID 0 (real, effective, saved, file system),
+/// exactly the two expected effective capabilities, no other capability in any set,
+/// and `no_new_privs` (ADR-0007 §3).
+fn check_status(status: &str) -> Result<(), String> {
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .map(str::trim)
+            .ok_or_else(|| format!("{name} missing"))
+    };
+    let uids: Vec<&str> = field("Uid:")?.split_whitespace().collect();
+    if uids.len() != 4
+        || uids
+            .iter()
+            .any(|uid| *uid == "0" || uid.parse::<u32>().is_err())
+    {
+        return Err("runs with user ID 0".into());
+    }
+    for set in ["CapInh:", "CapPrm:", "CapEff:", "CapBnd:", "CapAmb:"] {
+        let mask = u64::from_str_radix(field(set)?, 16).map_err(|_| format!("{set} unreadable"))?;
+        if mask & !HELPER_CAPABILITIES != 0 {
+            return Err(format!("unexpected capabilities in {set} {mask:#x}"));
+        }
+        if set == "CapEff:" && mask != HELPER_CAPABILITIES {
+            return Err(format!("missing read capabilities, CapEff {mask:#x}"));
+        }
+    }
+    if field("NoNewPrivs:")? != "1" {
+        return Err("no_new_privs not set".into());
+    }
+    Ok(())
 }
 
 /// The application's snapshot source: the collector plus the helper session.
@@ -200,6 +270,11 @@ mod tests {
         })
     }
 
+    /// Session with a fake helper whose identity is accepted.
+    fn session(text: &'static str) -> HelperSession {
+        HelperSession::new(script(text), Box::new(|_| Ok(())))
+    }
+
     fn poll_until_settled(session: &mut HelperSession) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while *session.state() == HelperState::Starting && Instant::now() < deadline {
@@ -214,7 +289,7 @@ mod tests {
 
     #[test]
     fn start_becomes_active_and_requests_return_processes() {
-        let mut session = HelperSession::with_launcher(script(SERVING));
+        let mut session = session(SERVING);
         assert_eq!(session.request(), None, "inactive session gives nothing");
         session.command(HelperCommand::Start);
         assert_eq!(*session.state(), HelperState::Starting);
@@ -228,7 +303,7 @@ mod tests {
 
     #[test]
     fn cancelled_authentication_is_explained() {
-        let mut session = HelperSession::with_launcher(script("exit 126"));
+        let mut session = session("exit 126");
         session.command(HelperCommand::Start);
         poll_until_settled(&mut session);
         assert_eq!(
@@ -241,9 +316,7 @@ mod tests {
 
     #[test]
     fn a_failing_helper_ends_the_session_and_can_be_restarted() {
-        let mut session = HelperSession::with_launcher(script(
-            "echo 'SWH1 READY 65534 0000000000080004'; read r; echo garbage",
-        ));
+        let mut session = session("echo 'SWH1 READY 65534 0000000000080004'; read r; echo garbage");
         session.command(HelperCommand::Start);
         poll_until_settled(&mut session);
         assert_eq!(*session.state(), HelperState::Active);
@@ -258,9 +331,10 @@ mod tests {
 
     #[test]
     fn missing_installation_is_explained() {
-        let mut session = HelperSession::with_launcher(Box::new(|| {
-            Err(HelperError::Spawn(std::io::ErrorKind::NotFound))
-        }));
+        let mut session = HelperSession::new(
+            Box::new(|| Err(HelperError::Spawn(std::io::ErrorKind::NotFound))),
+            Box::new(|_| Ok(())),
+        );
         session.command(HelperCommand::Start);
         assert_eq!(
             *session.state(),
@@ -276,14 +350,100 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let launches = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&launches);
-        let mut session = HelperSession::with_launcher(Box::new(move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-            let mut command = Command::new("/bin/sh");
-            command.arg("-c").arg("sleep 5");
-            HelperProcess::spawn(command)
-        }));
+        let mut session = HelperSession::new(
+            Box::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut command = Command::new("/bin/sh");
+                command.arg("-c").arg("sleep 5");
+                HelperProcess::spawn(command)
+            }),
+            Box::new(|_| Ok(())),
+        );
         session.command(HelperCommand::Start);
         session.command(HelperCommand::Start);
         assert_eq!(launches.load(Ordering::SeqCst), 1);
+    }
+
+    const GOOD_STATUS: &str = "Name:\tsilentwire-help\nUid:\t65534\t65534\t65534\t65534\n\
+        CapInh:\t0000000000080004\nCapPrm:\t0000000000080004\nCapEff:\t0000000000080004\n\
+        CapBnd:\t0000000000080004\nCapAmb:\t0000000000080004\nNoNewPrivs:\t1\n";
+
+    #[test]
+    fn helper_identity_must_match_the_restricted_rights_exactly() {
+        assert_eq!(check_status(GOOD_STATUS), Ok(()));
+        for (from, to) in [
+            (
+                "Uid:\t65534\t65534\t65534\t65534",
+                "Uid:\t65534\t0\t65534\t65534",
+            ),
+            (
+                "Uid:\t65534\t65534\t65534\t65534",
+                "Uid:\t0\t65534\t65534\t65534",
+            ),
+            ("CapEff:\t0000000000080004", "CapEff:\t0000000000000000"),
+            ("CapEff:\t0000000000080004", "CapEff:\t0000000000280004"),
+            ("CapBnd:\t0000000000080004", "CapBnd:\t0000003fffffffff"),
+            ("CapPrm:\t0000000000080004", "CapPrm:\t0000000000080005"),
+            ("NoNewPrivs:\t1", "NoNewPrivs:\t0"),
+            ("NoNewPrivs:\t1\n", ""),
+        ] {
+            let status = GOOD_STATUS.replace(from, to);
+            assert!(check_status(&status).is_err(), "{to:?}");
+        }
+    }
+
+    #[test]
+    fn a_helper_failing_verification_is_stopped() {
+        let mut session = HelperSession::new(
+            script(SERVING),
+            Box::new(|_| Err("runs with user ID 0".into())),
+        );
+        session.command(HelperCommand::Start);
+        poll_until_settled(&mut session);
+        let HelperState::Ended(message) = session.state() else {
+            panic!("expected ended, got {:?}", session.state())
+        };
+        assert!(message.contains("does not have the expected restricted rights"));
+        assert_eq!(session.request(), None);
+    }
+
+    #[test]
+    fn stop_while_starting_returns_to_off() {
+        let mut session = session("sleep 30");
+        session.command(HelperCommand::Start);
+        assert_eq!(*session.state(), HelperState::Starting);
+        session.command(HelperCommand::Stop);
+        assert_eq!(*session.state(), HelperState::Off);
+        session.poll();
+        assert_eq!(*session.state(), HelperState::Off);
+    }
+
+    #[test]
+    fn other_exits_before_start_and_timeouts_are_explained() {
+        let mut exited = session("exit 4");
+        exited.command(HelperCommand::Start);
+        poll_until_settled(&mut exited);
+        assert_eq!(
+            *exited.state(),
+            HelperState::Ended(
+                "Could not show all processes: the helper exited (code 4). \
+                 Showing your own processes only."
+                    .into()
+            )
+        );
+
+        let mut silent = session("echo 'SWH1 READY 65534 0000000000080004'; sleep 30");
+        silent.command(HelperCommand::Start);
+        poll_until_settled(&mut silent);
+        assert_eq!(*silent.state(), HelperState::Active);
+        assert_eq!(silent.request(), None);
+        assert_eq!(
+            *silent.state(),
+            HelperState::Ended(
+                "Showing all processes stopped: the helper did not answer in time. \
+                 Showing your own processes only."
+                    .into()
+            )
+        );
     }
 }

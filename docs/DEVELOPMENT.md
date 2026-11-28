@@ -44,7 +44,7 @@ first failure.
 | 4 | Tests | `cargo test --workspace --locked` | Unit and integration tests |
 | 5 | Documentation | `cargo doc --workspace --no-deps --locked` with `RUSTDOCFLAGS="-D warnings"` | Public API docs build without broken links |
 | 6 | Dependency policy and advisories | `cargo deny check` | Known vulnerabilities (RustSec advisory database), licenses (MIT-compatible), banned crates, allowed sources (crates.io only), duplicate versions |
-| 7 | Packaging files | `desktop-file-validate`, `sh -n`/`bash -n`, Python syntax check | Menu entry, launcher, package build script and licence generator are well-formed |
+| 7 | Packaging files | `desktop-file-validate`, `sh -n`/`bash -n`, XML parse, licence generator self-test and full run | Menu entry, launcher, helper wrapper, polkit policy, package build script and licence generator are well-formed; every crate has a licence text |
 
 ### Code-level rules enforced by the compiler
 
@@ -147,11 +147,27 @@ sudo apt install ./target/deb/silentwire_0.1.0_amd64.deb
 |---|---|---|---|
 | 7 | Cancel | Click "Show all processes…", then Cancel in the password dialog | "Administrator access was not granted; showing your own processes only." Nothing else changes |
 | 8 | Start | Click "Show all processes…", enter the administrator password | Within about 2 s: "Administrator access active"; status "processes: all users, …"; connections of root, mysql, avahi etc. show their process |
-| 9 | Helper identity | `H=$(pgrep -f 'silentwire-helper$'); ps -o user=,cmd= -p $H; grep -E '^(Uid\|CapEff\|CapBnd\|NoNewPrivs)' /proc/$H/status` | `nobody /usr/lib/silentwire/silentwire-helper`; `Uid: 65534` (four times); `CapEff` and `CapBnd` `0000000000080004`; `NoNewPrivs: 1` |
-| 10 | Window unprivileged | `grep -E '^(Uid\|CapEff)' /proc/$(pgrep -x silentwire)/status` | The user's UID; `CapEff: 0000000000000000` |
-| 11 | Helper has no sockets | `sudo ls -l /proc/$H/fd \| grep -c socket` | `0` |
+| 9 | Helper identity | See the commands below the table | `nobody /usr/lib/silentwire/silentwire-helper`; `Uid:` 65534 four times; `CapEff` and `CapBnd` `0000000000080004`; `NoNewPrivs: 1` |
+| 10 | Window unprivileged | See the commands below the table | The user's UID; `CapEff: 0000000000000000` |
+| 11 | Helper opens no sockets and writes no files (NFR-006) | See the commands below the table (needs `sudo`) | `0`, then no output |
 | 12 | Stop | Click Stop; then `pgrep -f 'silentwire-helper$'` | Status back to "processes: N of M readable"; no output (helper ended) |
 | 13 | Close window | Start the helper again, close the window; `pgrep -f 'silentwire-helper$'` | No output |
+| 14 | Cancel closes the dialog | Click "Show all processes…", then Cancel in the SilentWire window (not in the dialog) | The password dialog disappears; "Show all processes…" is offered again |
+
+Checks 9 to 11, while the helper is active:
+
+```bash
+# 9: the helper's user, rights and no_new_privs
+H=$(pgrep -f 'silentwire-helper$'); ps -o user=,cmd= -p "$H"
+grep -E '^(Uid|CapEff|CapBnd|NoNewPrivs)' /proc/$H/status
+# 10: the window has no rights
+grep -E '^(Uid|CapEff)' /proc/$(pgrep -x silentwire)/status
+# 11: no sockets; no network use and no files opened for writing during 20 s
+sudo ls -l /proc/$H/fd | grep -c socket
+# Trace the helper for 20 s (10 refreshes); print socket use and files opened for writing:
+sudo timeout 20 strace -f -p "$H" -e trace=socket,connect,sendto,openat 2>&1 \
+    | grep -E 'socket\(|connect\(|sendto\(|O_WRONLY|O_RDWR|O_CREAT'
+```
 
 ### 5.3 Remove
 

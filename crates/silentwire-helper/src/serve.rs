@@ -4,7 +4,7 @@
 use std::io::{BufRead, Read, Write};
 
 use silentwire_core::SystemProcesses;
-use silentwire_core::helper_protocol::{REQUEST, Ready, encode_frame, encode_ready};
+use silentwire_core::helper_protocol::{REQUEST, Ready, encode_ready, write_frame};
 
 /// Why the loop ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -52,7 +52,11 @@ pub fn serve(
             Ok(_) | Err(_) => return End::UnexpectedInput,
         }
         sequence += 1;
-        if write(output, &encode_frame(sequence, &scan())).is_err() {
+        // Written line by line, within the window's limits (see `write_frame`).
+        if write_frame(output, sequence, &scan())
+            .and_then(|()| output.flush())
+            .is_err()
+        {
             return End::OutputClosed;
         }
     }

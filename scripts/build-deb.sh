@@ -124,7 +124,7 @@ Version: $version
 Architecture: amd64
 Maintainer: minte9 <noreply@localhost>
 Installed-Size: $installed_kb
-Depends: libc6 (>= 2.30), libgcc-s1 | libgcc1, libgl1, libglx-mesa0 | libglx-vendor, libgl1-mesa-dri, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libxrandr2, policykit-1, util-linux
+Depends: libc6 (>= 2.30), libgcc-s1 | libgcc1, libgl1, libglx-mesa0 | libglx-vendor, libgl1-mesa-dri, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libxrandr2, pkexec | policykit-1, util-linux
 Section: net
 Priority: optional
 Description: Local network connection monitor

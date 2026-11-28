@@ -56,7 +56,7 @@ with more rights, and it is spawned per session over a pipe instead of listening
 socket.
 
 ```
-window (user)                         pkexec → wrapper (root, briefly) → helper (nobody + CAP_SYS_PTRACE)
+window (user)                         pkexec → wrapper (root, briefly) → helper (nobody + 2 caps)
   collector thread ── "S\n" ─────────────────────────────────────────────▶ scan /proc
                    ◀─ SWH1 BEGIN n / P inode pid hex(name) deleted hex(exe) … / END n ─
 ```
@@ -119,7 +119,7 @@ installations; the package adds `policykit-1` and `util-linux` to Depends.
 - **Manual (Product Owner, needs the password), added to DEVELOPMENT.md §5:**
   1. start → "unknown" disappears for root, mysql and avahi connections;
   2. `ps -o user,cmd -C silentwire-helper` shows `nobody`, and
-     `grep Cap /proc/<pid>/status` shows only the expected capability;
+     `grep Cap /proc/<pid>/status` shows only the two expected capabilities;
   3. Stop and window close end the helper;
   4. cancelling the password dialog leaves the window unchanged;
   5. `strace` shows no network sockets for the helper.
@@ -150,10 +150,15 @@ installations; the package adds `policykit-1` and `util-linux` to Depends.
   running after the window closes (verified in the checklist).
 - **Wrapper:** fixed absolute paths, no arguments passed through, no environment
   used. `pkexec` already sanitises the environment.
-- **Residual risk:** a bug in the helper's `/proc` parsing runs as `nobody` with one
-  capability. That is still more than the user's rights in one respect: reading other
-  processes' file descriptors. The same parsing code is already reviewed and tested
-  (M1/M2).
+- **Residual risk (corrected after review):** a bug in the helper's `/proc` parsing
+  that let an attacker run code in the helper would give root, because
+  `CAP_SYS_PTRACE` allows writing into other processes (ADR-0007 §3). The same
+  parsing code is already reviewed and tested (M1/M2), is safe Rust and has no
+  third-party code. Further residual risks: any local user can force a shortened
+  answer or a timeout (visible); the approved disclosure lasts while the window is
+  open; protection against inherited descriptors comes from pkexec; the helper
+  shares the `nobody` user with other services, which could stop it (denial of
+  service only).
 
 ## 8. Known Limitations (expected)
 
@@ -186,6 +191,35 @@ installations; the package adds `policykit-1` and `util-linux` to Depends.
   data per scan. The quick performance check with the real helper (decision 4)
   needs the installed package and the password, so it runs with the Product Owner.
 - **Package:** 10 files (was 7); Depends gains `policykit-1` and `util-linux`.
+- **Merge semantics (refines §3 item 4 and §5):** the helper's processes are added to
+  every socket, also to sockets the user's own scan already attributed (a socket
+  shared with a root process then lists both); for a PID seen by both, the user's own
+  observation is kept. This follows FR-001 ("all observable owning processes").
+- **Immediate snapshot after a command:** Start and Stop trigger one extra snapshot so
+  the window reflects them at once (outside the fixed 2 s cadence of ADR-0004, only on
+  user action).
+- **Cancel button** while waiting for authentication (not in §2): it closes the
+  password dialog by ending pkexec.
+- **After the reviews (no Critical/High findings):**
+  - ADR-0007 §3, this plan and ARCHITECTURE corrected: the capabilities are
+    root-equivalent if the helper were compromised; the UI no longer says
+    "read-only rights";
+  - the helper enforces the response limits itself and reports a cut as a warning;
+    responses are written line by line;
+  - request timeout 3 s (was 10 s), below the 6 s stall warning;
+  - the window verifies the helper from `/proc/<pid>/status` (UIDs, all capability
+    sets, `NoNewPrivs`) instead of trusting its start message, and requires exactly
+    the two capabilities;
+  - Cancel/Stop before the start message kills pkexec (closes the dialog);
+  - pkexec exit code 127 is reported as ambiguous; the wrapper exits with 70 if its
+    programs are missing; numeric IDs (65534); core dumps disabled;
+  - linear merge; Depends `pkexec | policykit-1` (pkexec is a separate package on
+    Ubuntu 22.04 and later); more tests (limits, session edge cases, real helper exit).
+- **Measurement scope (plan §6 criterion 4):** NFR-003 (CPU) is measured as window
+  plus helper CPU together while the helper is active; NFR-004 (memory) per process,
+  each against the target; NFR-006 (no network) for the helper by the descriptor and
+  `strace` checks in DEVELOPMENT.md §5 check 11 (needs `sudo`, run by the Product
+  Owner).
 
 ## 9. Decisions Requiring Approval
 

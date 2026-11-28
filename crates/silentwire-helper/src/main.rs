@@ -26,7 +26,7 @@ fn main() -> ExitCode {
         .and_then(|status| ready_from_status(&status));
     let end = serve(
         &mut std::io::stdin().lock(),
-        &mut std::io::stdout().lock(),
+        &mut std::io::BufWriter::new(std::io::stdout().lock()),
         identity,
         || silentwire_core::system_processes(Path::new("/proc")),
     );

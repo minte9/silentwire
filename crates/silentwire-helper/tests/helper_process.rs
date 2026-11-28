@@ -37,6 +37,15 @@ fn helper_reports_this_test_process_holding_its_listener() {
     let system = helper.request(Duration::from_secs(10)).unwrap();
     assert!(system.scan.processes > 0 && system.scan.readable > 0);
 
+    // The helper alone must attribute the listener (the window's own scan would
+    // also see this process, so check the helper's data before merging).
+    assert!(
+        system
+            .by_inode
+            .values()
+            .flatten()
+            .any(|p| p.pid == std::process::id())
+    );
     // Merge into a real snapshot, as the window does, and find the listener.
     let snapshot = silentwire_core::Collector::new().snapshot_with(|| Some(system));
     let socket = snapshot
@@ -75,10 +84,38 @@ fn helper_exits_on_unexpected_input() {
 }
 
 #[test]
-fn stopping_the_client_ends_the_helper() {
-    let helper = started();
-    drop(helper);
-    // The helper exits on end of input; a new one can be started right away.
+fn closing_input_ends_the_real_helper_promptly() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let mut child = Command::new(HELPER)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Wait for the start message, then close input as the client's Drop does.
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    assert!(first.starts_with("SWH1 READY "));
+    drop(child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(0));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "helper did not exit after end of input"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_new_helper_can_be_started_after_the_previous_one() {
+    drop(started());
     let mut again = started();
     assert!(!matches!(
         again.request(Duration::from_secs(10)),

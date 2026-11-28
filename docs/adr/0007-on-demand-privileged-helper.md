@@ -40,11 +40,18 @@ Options considered:
    `no_new_privs`. Both capabilities are required by the kernel:
    `CAP_DAC_READ_SEARCH` to list another user's `/proc/<pid>/fd` directory (mode
    0500), and `CAP_SYS_PTRACE` to read the descriptor and `exe` links (ptrace read
-   access check). The helper cannot write root-owned files or gain further rights.
-   Honest consequence: these two capabilities also allow *reading* any file and other
-   processes' memory, so a compromised helper could read secrets (for example
-   `/etc/shadow`); this is why the helper is minimal, has no input besides a
-   one-byte request, and runs only while the user wants it.
+   access check).
+   **Corrected after the M7 security review:** these capabilities are
+   **root-equivalent if the helper were compromised**. `CAP_SYS_PTRACE` passes the
+   ptrace checks for every process, including root daemons, so code running in the
+   helper could write into their memory and run as root; `CAP_DAC_READ_SEARCH`
+   allows reading any file. `no_new_privs` and the bounding set do not prevent this.
+   The original text ("cannot write root-owned files or gain further rights") was
+   wrong. The protection is therefore the helper's minimal attack surface: safe Rust
+   (`forbid(unsafe_code)`), no third-party code, no input besides a one-byte request,
+   bounded parsing of `/proc` data, and running only while the user wants it. A
+   seccomp filter could remove the write paths but needs a dependency or `unsafe`
+   code (not done; would need approval).
 4. **Pipe protocol, request/response.** The window writes the single line `S` to the
    helper's standard input once per refresh; the helper answers with one snapshot of
    "socket inode → PID, name, executable path" lines, names and paths hex-encoded,
@@ -64,6 +71,12 @@ Options considered:
    only exception to "no external commands".
 
 ## Consequences
+
+- A compromise of the helper (through crafted `/proc` data such as a process name,
+  executable path or descriptor count, the only data an attacker controls) would
+  give root (§3). Any local user can also make the helper's answer large or slow:
+  the helper then sends a shortened answer with a warning, or the session ends
+  after the 3 s timeout, visibly.
 
 - With the helper active, process information (and DET-001/002/005) covers nearly all
   processes; still not visible: closing connections and processes in other network

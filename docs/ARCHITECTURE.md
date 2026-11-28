@@ -4,9 +4,11 @@ Status: MVP architecture. Decisions are recorded in `docs/adr/`.
 
 ## 1. Overview
 
-SilentWire is a single desktop process running as the logged-in user (ADR-0001).
-It is written entirely in Rust (ADR-0002) with a native egui UI (ADR-0003, accepted
-after the Ubuntu 20.04 compatibility spike).
+SilentWire is a desktop process running as the logged-in user (ADR-0001). It is
+written entirely in Rust (ADR-0002) with a native egui UI (ADR-0003, accepted after
+the Ubuntu 20.04 compatibility spike). On the user's request, a separate privileged
+helper process adds the processes of all users (FR-004, ADR-0007, §2.7); the window
+itself never gains privileges.
 
 ```
 ┌──────────────────────── silentwire (runs as the user) ────────────────────────┐
@@ -22,6 +24,11 @@ after the Ubuntu 20.04 compatibility spike).
 │                                           └─────────────────────────────┘     │
 │                       both use: silentwire-core (library, no GUI)             │
 └───────────────────────────────────────────────────────────────────────────────┘
+        │ on request only (FR-004): pkexec → wrapper → helper; pipe "S" / snapshot
+        ▼
+┌──── silentwire-helper (user nobody, CAP_DAC_READ_SEARCH + CAP_SYS_PTRACE) ────┐
+│  reads /proc only; answers each request with socket → process data (§2.7)     │
+└───────────────────────────────────────────────────────────────────────────────┘
 ```
 
 Filtering (FR-002) is implemented since M4, detection (FR-003) since M5.
@@ -33,7 +40,8 @@ The repository is a Cargo workspace:
 | Crate | Type | Responsibility |
 |---|---|---|
 | `silentwire-core` | library | Domain model, socket collection, owner and process resolution, escaping of untrusted text (`text`), filtering (`filter`), detection (`detect`). No GUI dependency. Holds most logic and tests. |
-| `silentwire` | binary | egui desktop application: collector thread, display conversion, rendering. The only crate with GUI dependencies. |
+| `silentwire-helper` | library + binary | The privileged helper program (FR-004, ADR-0007) and the window's client for it (`client`). No third-party dependencies. |
+| `silentwire` | binary | egui desktop application: collector thread, display conversion, rendering, helper session. The only crate with GUI dependencies. |
 | `silentwire-probe` | binary (development tool) | Prints the collected snapshot as text for validating FR-001 against `ss`, and measures snapshot duration (`--bench`). Not packaged. |
 
 Development scripts live in `scripts/` (`check.sh`, `compare-ss.sh`, `socket-load.py`,
@@ -180,14 +188,23 @@ reused across snapshots so the username cache persists.
   bounding set, no supplementary groups and `no_new_privs`, then the helper.
 - **Protocol** (`silentwire_core::helper_protocol`): text lines; names, paths and
   failure texts hex-encoded; a start message with the helper's UID and capability
-  mask, which the window verifies (UID 0 or extra capabilities stop the helper);
-  sequence-numbered responses; limits on line length (32 KiB), entries (200,000) and
-  response size (32 MiB); 10 s timeout per request.
+  mask; sequence-numbered responses; limits on line length (32 KiB), entries
+  (200,000) and response size (32 MiB). The helper writes line by line and stays
+  within the limits itself, reporting a cut in the failure text (shown as a warning)
+  instead of sending a response the window would reject. 3 s timeout per request
+  (below the 6 s stall warning), so Stop and window close wait at most about 3.5 s.
+- **Identity check:** after the start message, the window reads
+  `/proc/<helper pid>/status` itself and stops the helper unless no user ID is 0,
+  `CapEff` is exactly the two capabilities, no capability set holds anything else,
+  and `NoNewPrivs` is 1. The wrapper uses numeric IDs (65534) and disables core
+  dumps; it exits with code 70 if its programs are missing.
 - **Client** (`silentwire_helper::client`, used by the window's `helper.rs`): a reader
   thread with bounded lines; non-blocking start polling, so the password dialog never
-  blocks collection. pkexec exit codes 126/127 mean "cancelled"/"not authorized".
-  Stopping closes the helper's input (the window cannot signal a process of another
-  user); the process is always reaped.
+  blocks collection. pkexec exit code 126 means "cancelled"; 127 is ambiguous
+  (not authorized, no authentication agent, or a failed privilege change) and is
+  reported as such. Stopping closes the helper's input (the window cannot signal a
+  process of another user); before the start message it also kills pkexec, which
+  closes a pending password dialog. The process is always reaped.
 - **Merge:** `Collector::snapshot_with` adds the helper's processes to each socket
   (union by PID, the user's own observation wins) **before** detection, so DET-001,
   DET-002 and DET-005 cover all users' processes. `Snapshot::system_scan` carries
@@ -200,7 +217,9 @@ reused across snapshots so the username cache persists.
 ## 3. Data Flow
 
 1. The collector thread takes a snapshot every 2 seconds (ADR-0004): sockets,
-   owners and processes (with executable paths), then runs the detection rules.
+   owners and processes (with executable paths); if the helper is active, it requests
+   the helper's processes and merges them; then it runs the detection rules. A
+   "show all processes" command (Start, Stop) is followed by an immediate snapshot.
 2. It converts the snapshot to display rows, filter keys and status text, and drops
    the raw snapshot.
 3. It publishes the prepared result into the latest-value slot and requests a
@@ -222,9 +241,10 @@ reused across snapshots so the username cache persists.
 - The window never has elevated privileges, no `setcap`, no root (ADR-0001, D54).
   Only the separate helper (§2.7) runs with two read capabilities, as `nobody`, only
   after administrator authentication and only while the user wants it (ADR-0007).
-  Those capabilities would also let a compromised helper read any file and other
-  processes' memory; the helper is therefore minimal and takes no input besides a
-  one-byte request.
+  `CAP_SYS_PTRACE` also allows writing into other processes, so a compromised
+  helper would be root-equivalent; the protection is the helper's minimal attack
+  surface (safe Rust, no third-party code, input limited to a one-byte request,
+  `/proc` data parsed with bounds), not its capabilities.
 - No network access of any kind: no telemetry, updates, DNS lookups or external data
   (PRODUCT.md §7, `docs/DECISIONS.md` D8). `deny.toml` bans network-client crates and
   GUI crates that would open URLs, use the clipboard, D-Bus or write state to disk.
@@ -266,6 +286,5 @@ crates use `#![forbid(unsafe_code)]`.
 
 ## 7. Not Yet Decided
 
-- Privileged helper (ADR-0001, after MVP monitoring works).
 - Persistence / SQLite (no requirement yet).
 - Background mode, tray icon, notifications, autostart (D10, postponed).

@@ -226,12 +226,11 @@ fn merge(sockets: &mut [Socket], by_inode: &std::collections::HashMap<u64, Vec<P
             Processes::Observed(list) => list,
             Processes::Unobserved | Processes::NotAttributable => Vec::new(),
         };
-        for process in extra {
-            if !list.iter().any(|p| p.pid == process.pid) {
-                list.push(process.clone());
-            }
-        }
+        // Own entries come first; the stable sort keeps them first among equal PIDs,
+        // so `dedup` keeps the user's own observation (linear after sorting).
+        list.extend(extra.iter().cloned());
         list.sort_by_key(|p| p.pid);
+        list.dedup_by_key(|p| p.pid);
         socket.processes = if list.is_empty() {
             Processes::Unobserved
         } else {

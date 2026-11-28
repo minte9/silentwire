@@ -32,9 +32,9 @@ other users and system services. Asks for an administrator password; a small sep
 helper then reads this information. The window itself keeps running as your user. \
 The helper stops when you click Stop or close the window.";
 
-const ACTIVE_HINT: &str = "A separate helper with read-only administrator rights is \
-reading which process owns each connection. It sends nothing anywhere and changes \
-nothing. Click Stop to end it.";
+const ACTIVE_HINT: &str = "A separate helper with elevated rights is reading which \
+process owns each connection. It only reads this information, sends nothing anywhere \
+and changes nothing. Click Stop to end it.";
 
 /// The snapshot currently shown.
 struct Shown {

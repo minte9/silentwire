@@ -70,7 +70,8 @@ mod packaging_tests {
 
         let wrapper = include_str!("../../../packaging/silentwire-helper-start.sh");
         assert!(wrapper.contains("exec /usr/bin/setpriv"));
-        assert!(wrapper.contains("--reuid=nobody --regid=nogroup --clear-groups"));
+        assert!(wrapper.contains("--reuid=65534 --regid=65534 --clear-groups"));
+        assert!(wrapper.contains("ulimit -c 0"));
         assert!(wrapper.contains("--no-new-privs"));
         let caps = "-all,+dac_read_search,+sys_ptrace";
         for set in ["--bounding-set", "--inh-caps", "--ambient-caps"] {

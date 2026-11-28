@@ -6,9 +6,12 @@
 //! start message ([`HelperProcess::poll_ready`]) and requesting one snapshot
 //! ([`HelperProcess::request`]).
 //!
-//! The helper runs as another user, so the window cannot signal it. Stopping means
-//! closing its standard input; the helper then exits after at most one scan. The
-//! process is always reaped, on a background thread if needed.
+//! Once started, the helper runs as another user, so the window cannot signal it.
+//! Stopping means closing its standard input; the helper then exits after at most one
+//! scan. Before the helper has announced itself, the process may still be pkexec
+//! waiting for the password (real user ID: the window's user), so stopping also
+//! kills it, which closes the password dialog; after the privilege change the kill
+//! fails harmlessly. The process is always reaped, on a background thread if needed.
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -23,14 +26,16 @@ use silentwire_core::helper_protocol::{
 
 /// Lines buffered between the reader thread and the client. The helper only writes
 /// in response to requests, so this bounds memory, not throughput.
-const LINE_QUEUE: usize = 4096;
+const LINE_QUEUE: usize = 256;
 
 /// How long to wait for the exit status after the helper's output closed.
-const EXIT_WAIT: Duration = Duration::from_secs(2);
+const EXIT_WAIT: Duration = Duration::from_millis(500);
 
 /// `pkexec`: the user dismissed the authentication dialog.
 const PKEXEC_DISMISSED: i32 = 126;
-/// `pkexec`: not authorized, or authentication failed.
+/// `pkexec`: not authorized or authentication failed; also used by other programs in
+/// the start chain (no authentication agent, `setpriv` privilege errors), so it is
+/// ambiguous.
 const PKEXEC_NOT_AUTHORIZED: i32 = 127;
 
 /// Why the helper is not (or no longer) available. Messages contain no data received
@@ -41,7 +46,8 @@ pub enum HelperError {
     Spawn(io::ErrorKind),
     /// The authentication dialog was dismissed.
     Cancelled,
-    /// Authentication failed or the user is not allowed.
+    /// Authentication failed, the user is not allowed, or the start chain failed
+    /// with the same exit code (pkexec reuses it for several errors).
     NotAuthorized,
     /// The helper exited (exit code, if any).
     Exited(Option<i32>),
@@ -62,7 +68,9 @@ impl fmt::Display for HelperError {
         match self {
             HelperError::Spawn(kind) => write!(f, "the helper could not be started ({kind})"),
             HelperError::Cancelled => f.write_str("authentication was cancelled"),
-            HelperError::NotAuthorized => f.write_str("authentication failed or is not allowed"),
+            HelperError::NotAuthorized => f.write_str(
+                "authentication failed, was not allowed, or the helper could not be started",
+            ),
             HelperError::Exited(Some(code)) => write!(f, "the helper exited (code {code})"),
             HelperError::Exited(None) => f.write_str("the helper was terminated"),
             HelperError::RunsAsRoot => {
@@ -154,6 +162,13 @@ impl HelperProcess {
         }
     }
 
+    /// Process ID of the helper. pkexec, the wrapper and `setpriv` replace themselves
+    /// with the next program, so after the start message this is the helper itself;
+    /// it cannot be reused while this handle exists (the process is not yet reaped).
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
     /// Requests one snapshot and waits at most `timeout` for the complete answer.
     /// Only valid after [`HelperProcess::poll_ready`] returned the identity.
     pub fn request(&mut self, timeout: Duration) -> Result<SystemProcesses, HelperError> {
@@ -164,10 +179,13 @@ impl HelperProcess {
             .stdin
             .as_mut()
             .ok_or(HelperError::Io(io::ErrorKind::BrokenPipe))?;
-        stdin
-            .write_all(REQUEST)
-            .and_then(|()| stdin.flush())
-            .map_err(|e| HelperError::Io(e.kind()))?;
+        if let Err(err) = stdin.write_all(REQUEST).and_then(|()| stdin.flush()) {
+            // A closed pipe means the helper exited; its exit code says more.
+            return Err(match err.kind() {
+                io::ErrorKind::BrokenPipe => self.exit_error(false),
+                kind => HelperError::Io(kind),
+            });
+        }
         self.sequence += 1;
         let mut decoder = FrameDecoder::new(self.sequence);
         let deadline = Instant::now() + timeout;
@@ -202,9 +220,15 @@ impl HelperProcess {
 
 impl Drop for HelperProcess {
     /// Closes standard input, which makes the helper exit, and reaps the process.
+    /// Before the start message, also kills the process (still pkexec, owned by the
+    /// window's user), so a pending password dialog closes.
     fn drop(&mut self) {
         drop(self.stdin.take());
-        if let Some(child) = self.child.take() {
+        if let Some(mut child) = self.child.take() {
+            if self.ready.is_none() {
+                // Fails with EPERM once pkexec has switched to root: harmless.
+                let _ = child.kill();
+            }
             reap(child);
         }
     }
@@ -396,6 +420,32 @@ mod tests {
         assert!(matches!(
             HelperProcess::spawn(Command::new("/nonexistent/silentwire-helper")),
             Err(HelperError::Spawn(io::ErrorKind::NotFound))
+        ));
+    }
+
+    #[test]
+    fn dropping_before_ready_kills_the_pending_start() {
+        // Simulates pkexec waiting for a password: it would never exit on its own.
+        let helper = fake("sleep 30");
+        let pid = helper.pid().unwrap();
+        let started = Instant::now();
+        drop(helper);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::path::Path::new(&format!("/proc/{pid}")).exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn writing_to_an_exited_helper_reports_its_exit_code() {
+        let mut helper = fake(&format!("{READY}; exit 5"));
+        assert!(matches!(wait_ready(&mut helper), Ok(Some(_))));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(matches!(
+            helper.request(Duration::from_secs(5)),
+            Err(HelperError::Exited(Some(5)))
         ));
     }
 }

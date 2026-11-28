@@ -209,6 +209,9 @@ As an Ubuntu user, I want to see which process owns every connection, including 
 ### Known Limitations
 
 - Requires the installed package (the polkit policy refers to the installed path) and an administrator account.
+- Closing connections (no process) and processes in other network namespaces stay without process.
+- Stop and window close take effect after the current helper request, at most about 3.5 s.
+- Any local user can make the helper's answer large or slow; the window then shows a shortened list with a warning, or ends the session with a message.
 
 ---
 
