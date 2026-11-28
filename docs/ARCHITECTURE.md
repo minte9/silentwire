@@ -153,10 +153,14 @@ reused across snapshots so the username cache persists.
   measurement from eframe's per-frame CPU time (UI and rendering).
 - **GUI dependencies** (D36–D38): `eframe` and `egui_extras` 0.37 with features
   `glow` (OpenGL), `x11` and `default_fonts` only — no accessibility support, no
-  Wayland, no clipboard, no persistence. The bundled fonts are licensed OFL-1.1 and
-  Ubuntu Font Licence 1.0 (scoped `deny.toml` exception; texts to be shipped in M6).
+  Wayland, no clipboard, no persistence. The binary embeds three fonts: Ubuntu Light
+  (Ubuntu Font Licence 1.0), Hack (MIT and Bitstream Vera) and egui-icons (MIT); the
+  font crate's licence expression also names OFL-1.1, hence the scoped `deny.toml`
+  exception (D38). The licence texts ship in the package (§5b).
 - **Graphics driver:** Mesa's OpenGL driver looks up the current user through NSS
-  (`getpwuid_r`) for its shader cache path when `XDG_CACHE_HOME` is unset (D40).
+  (`getpwuid_r`) for its shader cache path when `XDG_CACHE_HOME` is unset (D40). The
+  installed launcher `/usr/bin/silentwire` sets the standard default and so avoids it;
+  starting `/usr/lib/silentwire/silentwire` directly does not.
 
 ## 3. Data Flow
 
@@ -206,6 +210,10 @@ reused across snapshots so the username cache persists.
   Mesa's NSS user lookup (D40), and execs the binary with the user's privileges.
 - No maintainer scripts, services, capabilities or `setuid`. Dependencies are the
   libraries the application loads at run time (`dlopen`), declared explicitly.
+- The build removes build-machine paths from the binary (`--remap-path-prefix`), sets
+  reproducible timestamps from the last commit, writes `DEBIAN/md5sums`, verifies the
+  finished package against an allow-list (files, root ownership, no setuid, only
+  `control` and `md5sums` in the control archive) and prints its SHA-256 checksum.
 
 ## 6. Build and Quality Gates
 

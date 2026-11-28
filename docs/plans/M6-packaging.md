@@ -40,7 +40,7 @@ sudo apt install ./silentwire_0.1.0_amd64.deb    # installs dependencies too
   "SilentWire") with its own icon, and starts like any other application, as the
   logged-in user.
 - `silentwire` also starts it from a terminal.
-- `sudo apt remove silentwire` removes it completely (it writes no files outside the
+- `sudo apt remove silentwire` removes all package files (SilentWire writes no files; the graphics driver may keep a shader cache in `~/.cache`, see §9). The
   package).
 
 ## 3. Package Layout
@@ -52,19 +52,20 @@ sudo apt install ./silentwire_0.1.0_amd64.deb    # installs dependencies too
 | `/usr/share/applications/silentwire.desktop` | Menu entry: name, comment, icon, `Exec=silentwire`, category `Network;Monitor;` |
 | `/usr/share/icons/hicolor/scalable/apps/silentwire.svg` | Icon (simple original SVG, no third-party artwork). |
 | `/usr/share/doc/silentwire/copyright` | Machine-readable Debian copyright file: SilentWire (MIT, minte9), bundled fonts (OFL-1.1, Ubuntu Font Licence 1.0, MIT/Apache-2.0) with full licence texts. |
-| `/usr/share/doc/silentwire/third-party-licenses.txt` | Name, version and licence text of every Rust crate in the binary, generated from `cargo metadata` and the crates' own licence files. |
-| `/usr/share/doc/silentwire/changelog.Debian.gz` | Version history (one entry for 0.1.0). |
+| `/usr/share/doc/silentwire/third-party-licenses.txt.gz` | Name, version and licence text of every Rust crate in the binary (97, see §10), from the crates' own licence files. |
+| `/usr/share/doc/silentwire/changelog.gz` | Version history (one entry for 0.1.0; native package, hence `changelog.gz`). |
 
 **Control file:**
 - `Package: silentwire`, `Version: 0.1.0`, `Architecture: amd64`.
 - `Maintainer:` see decision A.
 - `Section: net`, `Priority: optional`, `Homepage:` left out (none yet).
 - `Description:` "Local network connection monitor…".
-- **Depends:** `libc6 (>= 2.30)`, `libgl1`, `libglx-mesa0 | libglx-vendor`,
-  `libgl1-mesa-dri`, `libx11-6`, `libxcursor1`, `libxi6`, `libxkbcommon-x11-0`,
-  `libxrandr2`. These libraries are loaded at run time (`dlopen`), so automatic
-  dependency detection cannot see them. The list comes from the libraries the spike
-  actually loaded, and the clean-system test (decision B) verifies it.
+- **Depends:** `libc6 (>= 2.30)`, `libgcc-s1 | libgcc1`, `libgl1`,
+  `libglx-mesa0 | libglx-vendor`, `libgl1-mesa-dri`, `libx11-6`, `libx11-xcb1`,
+  `libxcursor1`, `libxi6`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libxrandr2`. These
+  libraries are loaded at run time (`dlopen`), so automatic dependency detection
+  cannot see them. The list comes from the libraries actually loaded; the coverage
+  check in §10 (D53) verifies it.
 
 **No maintainer scripts** (ADR-0005): no `postinst` or `prerm`. Installation only copies
 files; nothing runs as root apart from `dpkg` itself. Nothing gets capabilities or
@@ -128,8 +129,10 @@ later (glibc 2.30 symbols at most).
 ## 7. Acceptance Criteria
 
 1. `scripts/build-deb.sh` produces `silentwire_0.1.0_amd64.deb` from a clean checkout.
-2. The package installs on a clean Ubuntu 20.04 with all dependencies, starts, and is
-   removed without leftovers.
+2. (Replaced by D53: no clean-system test.) Every library the application loads at
+   run time belongs to a package reachable from the declared Depends through Depends
+   or PreDepends only; every declared dependency exists in the Ubuntu 20.04 archive;
+   after removal on the reference machine no path from `dpkg -L silentwire` remains.
 3. Installed on the reference machine, SilentWire starts from the application menu as
    the logged-in user; no part runs as root (PRODUCT.md §8).
 4. The package contains the MIT licence, the font licence texts (D38) and the licences
@@ -156,26 +159,44 @@ later (glibc 2.30 symbols at most).
 - amd64 only; built and tested on Ubuntu 20.04 (should work on later releases, not
   formally tested).
 - Unsigned package; no automatic updates.
-- The full GUI test runs under a virtual X server in the container; the real desktop
-  test is the reference-machine installation (decision C).
+- No clean-system installation test (D53): the dependency coverage check cannot prove
+  that a clean Ubuntu 20.04 would have every transitive file; only the libraries
+  loaded with this machine's Intel/Mesa graphics stack were observed.
+- The graphics driver may keep a shader cache in `~/.cache/mesa_shader_cache`, which
+  `apt remove` does not delete (no SilentWire data).
+- Only the installed `silentwire` command and the menu entry avoid Mesa's user lookup
+  (D40); starting `/usr/lib/silentwire/silentwire` directly does not.
+- Nothing prevents a user from starting the application as root (`sudo silentwire`),
+  which the product's least-privilege rules advise against (decision pending).
 
 ## 10. Implementation Notes
 
-- **Crate list for licences:** `cargo tree -p silentwire -e normal` (108 crates), not
-  the `cargo metadata` resolve graph, which also lists 27 optional crates that are not
-  compiled in (e.g. the wgpu renderer).
-- **Crates without a licence file:** 13 crates (the egui family, `accesskit`,
-  `enum-map`, `profiling`) publish no licence file; all are "MIT OR Apache-2.0". The
+- **Crate list for licences:** `cargo tree -p silentwire -e normal,no-proc-macro`
+  (97 crates compiled into the binary), not the `cargo metadata` resolve graph, which
+  also lists 27 optional crates that are not compiled in (e.g. the wgpu renderer).
+  Proc-macro crates (build-time only) are excluded after review.
+- **Crates without a licence file:** 12 crates (the egui family, `accesskit`,
+  `enum-map`, `profiling`) publish no licence file; all offer MIT as a choice. The
   generator writes the standard MIT text with the copyright holders from their
-  manifests and marks it as such. A crate without licence file and without an MIT
-  option stops the build.
+  manifests and marks it as such. Every part of a licence expression joined by AND
+  must be covered: by the MIT text (MIT offered as an OR choice) or, for the font
+  crate, by its own `OFL.txt`/`UFL.txt`. Anything else stops the build. Licence files
+  are read only inside the crate directory (no symbolic links).
 - **Clean-system test replaced (D53):** the libraries the application actually loads
   (55, from `/proc/<pid>/maps`) belong to 46 packages; all are covered by the declared
-  dependencies or their dependencies (`apt-cache depends --recurse`), and every
-  declared dependency exists in the Ubuntu 20.04 archive. This cannot prove the
-  absence of a missing transitive file the way a clean installation would.
+  dependencies or their dependencies, following Depends and PreDepends only:
+  `apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts
+  --no-breaks --no-replaces --no-enhances <declared dependencies>`. Every declared
+  dependency has a candidate from the focal archive. Highest glibc symbol: 2.30.
 - **Launcher (D40):** with `XDG_CACHE_HOME` unset, a direct start made 2 `nscd`
-  connections; through the launcher logic, 0.
+  connections; through the launcher logic, 0. The default is set only for an absolute
+  `HOME` (tested with spaces, relative, empty and unset `HOME`).
+- **After review:** the copyright file names the three fonts actually embedded
+  (Ubuntu Light, Hack, egui-icons; NotoEmoji is not compiled in) with their licence
+  texts; build-machine paths are removed from the binary (327 occurrences of the home
+  directory before); reproducible timestamps; `md5sums`; package verified against an
+  allow-list and SHA-256 printed; changelog version checked against Cargo; the
+  licence generator has a self-test and runs in `scripts/check.sh` step 7.
 - `scripts/check.sh` gained step 7 (packaging files).
 
 ## 11. Decisions Requiring Approval
