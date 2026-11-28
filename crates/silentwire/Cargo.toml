@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 silentwire-core = { path = "../silentwire-core" }
+# Client for the privileged helper (FR-004, ADR-0007); no third-party dependencies.
+silentwire-helper = { path = "../silentwire-helper" }
 # GUI dependencies are confined to this crate (ADR-0003, D36). Features: OpenGL
 # renderer, X11 only, bundled fonts; no accessibility support (D37).
 eframe = { version = "0.37", default-features = false, features = ["glow", "x11", "default_fonts"] }

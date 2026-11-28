@@ -1,6 +1,6 @@
 # ADR-0001 — Unprivileged Monitoring for the MVP
 
-**Status:** Accepted
+**Status:** Accepted — amended by ADR-0007 (on-demand privileged helper, 2026-11-28)
 **Date:** 2026-11-27
 **Decision reference:** D1
 

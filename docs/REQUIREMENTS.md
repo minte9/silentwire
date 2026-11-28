@@ -148,7 +148,7 @@ As an Ubuntu user, I want potentially suspicious network activity to be highligh
 
 ### Data Collected for Detection
 
-- For each observable process, the path of its executable (`/proc/<pid>/exe`), including whether the file was deleted. Like file descriptors, it is readable only for the current user's non-protected processes; otherwise it is unknown and DET-001/DET-002 do not apply.
+- For each observable process, the path of its executable (`/proc/<pid>/exe`), including whether the file was deleted. Like file descriptors, it is readable only for the current user's non-protected processes (unless Show all processes is active, FR-004); otherwise it is unknown and DET-001/DET-002 do not apply.
 
 ### Rules
 
@@ -171,12 +171,47 @@ Common-ports list (DET-004): 22, 53, 80, 443, 853, 993, 995, 465, 587, 123, 5353
 ### Known Limitations
 
 - The rules are simple heuristics. A connection without a flag is not necessarily safe, and software designed to avoid detection can do so (for example by running through an interpreter or the dynamic loader, from another user-writable directory, splitting connections across processes, or relaying through a local proxy).
-- DET-001, DET-002 and DET-005 only see observable processes (the current user's non-protected processes).
+- DET-001, DET-002 and DET-005 only see observable processes (the current user's non-protected processes, unless Show all processes is active, FR-004).
 - DET-002 cannot distinguish a deleted file from a file whose name ends in " (deleted)", and it also fires for long-running programs whose file was replaced by a package upgrade.
 - DET-003 does not know firewall rules; a flagged listener may still be blocked.
 - DET-005 also counts connections accepted by a local server (incoming).
 - The port list (DET-004) and the threshold (DET-005) are fixed.
 - Findings are not stored; a short-lived connection's flag disappears with it.
+
+---
+
+## FR-004 — Show All Processes on Request
+
+**Priority:** Should have
+
+**Status:** Approved (2026-11-28, D58)
+
+### User Story
+
+As an Ubuntu user, I want to see which process owns every connection, including those of other users and system services, when I explicitly ask for it, so that "unknown" does not hide what is using the network.
+
+### Acceptance Criteria
+
+- The window offers an action to show all processes. Nothing changes until the user chooses it.
+- Choosing it asks for an administrator password through the system's standard prompt (polkit). Cancelling or failing leaves the window unchanged and says so.
+- While active, process information (name, PID, executable path) is shown for connections of all users that the system can attribute, and detection rules DET-001, DET-002 and DET-005 apply to them.
+- The window shows clearly that administrator access is active, and the user can stop it at any time; closing the window stops it too.
+- The graphical application itself never runs with elevated privileges; only a separate helper does, with the minimum rights needed, and only while active.
+- The helper sends no data anywhere, writes no files and does not modify the system.
+- If the helper stops unexpectedly, the window returns to unprivileged information and says so.
+
+### Out of Scope
+
+- Starting the helper automatically, at login, or keeping it after the window closes.
+- Processes in other network namespaces (containers).
+- Any action on processes or connections (still visibility only).
+
+### Known Limitations
+
+- Requires the installed package (the polkit policy refers to the installed path) and an administrator account.
+- Closing connections (no process) and processes in other network namespaces stay without process.
+- Stop and window close take effect after the current helper request, at most about 3.5 s.
+- Any local user can make the helper's answer large or slow; the window then shows a shortened list with a warning, or ends the session with a message.
 
 ---
 

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- SilentWire (FR-004, ADR-0007): lets pkexec start the helper wrapper after
+     administrator authentication, every time (auth_admin, D58). -->
+<policyconfig>
+  <vendor>SilentWire</vendor>
+  <action id="org.silentwire.show-all-processes">
+    <description>Show the processes of all users in SilentWire</description>
+    <message>Authentication is required to let SilentWire show the processes of all users while it is open</message>
+    <icon_name>silentwire</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/silentwire/silentwire-helper-start</annotate>
+  </action>
+</policyconfig>

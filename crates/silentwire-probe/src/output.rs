@@ -237,6 +237,7 @@ mod tests {
                     },
                 },
             ],
+            system_scan: None,
         };
         assert_eq!(
             render(&snapshot),
@@ -286,6 +287,7 @@ mod tests {
                 failure: Some("x\ny".into()),
                 ..ProcessScan::default()
             },
+            system_scan: None,
         };
         assert_eq!(
             render_sources(&snapshot),

@@ -26,11 +26,20 @@ sudo apt install ./target/deb/silentwire_0.1.0_amd64.deb
 ```
 
 Start **SilentWire** from the application menu (or run `silentwire`). It runs as your
-user; installing only copies files (no install scripts, no services, no special
-permissions). Remove it with `sudo apt remove silentwire`. SilentWire itself stores
+user; installing only copies files (no install scripts, no services, no files with
+special permissions; the package adds a polkit rule that lets an administrator
+approve "Show all processes", see below). Remove it with `sudo apt remove silentwire`. SilentWire itself stores
 no data; the system graphics driver may keep a shader cache in `~/.cache`. Licence
 texts are in `/usr/share/doc/silentwire/`. SilentWire refuses to start as root
 (`sudo silentwire`); it is designed to run as your normal user.
+
+**Show all processes.** Normally the process column shows "unknown" for connections
+of other users and system services, because Linux hides that information from normal
+users. Click **Show all processes…** in the status bar and enter an administrator
+password: a small separate helper then reads this information with read-only rights
+(as user `nobody`), while the window keeps running as you. It asks for the password
+every time, and stops when you click **Stop** or close the window. Processes inside
+containers remain invisible. This works only in the installed package.
 
 The full installation checklist (verification, use, removal) is in
 `docs/DEVELOPMENT.md` §5.

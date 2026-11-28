@@ -13,6 +13,7 @@ use silentwire_core::Collector;
 use silentwire_core::filter::{Filter, StateCategory};
 
 use crate::frame_stats::FrameStats;
+use crate::helper::{HelperCommand, HelperSession, HelperState, LiveSource};
 use crate::view::{self, Cell, Prepared, Row};
 use crate::worker::Worker;
 use silentwire_core::Severity;
@@ -26,11 +27,21 @@ const WATCHDOG: Duration = Duration::from_secs(1);
 
 const ROW_HEIGHT: f32 = 20.0;
 
+const SHOW_ALL_HINT: &str = "Shows which process owns every connection, including those of \
+other users and system services. Asks for an administrator password; a small separate \
+helper then reads this information. The window itself keeps running as your user. \
+The helper stops when you click Stop or close the window.";
+
+const ACTIVE_HINT: &str = "A separate helper with elevated rights is reading which \
+process owns each connection. It only reads this information, sends nothing anywhere \
+and changes nothing. Click Stop to end it.";
+
 /// The snapshot currently shown.
 struct Shown {
     sequence: u64,
     applied_at: Instant,
     prepared: Arc<Prepared>,
+    helper: HelperState,
 }
 
 pub struct SilentWireApp {
@@ -52,10 +63,9 @@ pub struct SilentWireApp {
 impl SilentWireApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
-        let worker = Worker::start(Collector::new(), REFRESH_INTERVAL, move || {
-            ctx.request_repaint()
-        })
-        .map_err(|e| e.to_string());
+        let source = LiveSource::new(Collector::new(), HelperSession::installed());
+        let worker = Worker::start(source, REFRESH_INTERVAL, move || ctx.request_repaint())
+            .map_err(|e| e.to_string());
         SilentWireApp {
             started: Instant::now(),
             worker,
@@ -86,6 +96,7 @@ impl SilentWireApp {
             sequence: latest.sequence,
             applied_at: Instant::now(),
             prepared: latest.prepared,
+            helper: latest.helper,
         });
         if let Some(report) = self
             .frame_stats
@@ -161,6 +172,39 @@ impl SilentWireApp {
             if ui.add_enabled(anything_to_clear, clear).clicked() {
                 self.filter = Filter::default();
                 self.search_input.clear();
+            }
+        });
+    }
+
+    /// "Show all processes" controls (FR-004): what is shown depends on the helper's
+    /// state; clicks are passed to the collector thread.
+    fn helper_controls(&self, ui: &mut egui::Ui, state: &HelperState) {
+        let Ok(worker) = &self.worker else { return };
+        ui.horizontal_wrapped(|ui| match state {
+            HelperState::Off | HelperState::Ended(_) => {
+                if let HelperState::Ended(message) = state {
+                    ui.label(warning_text(ui, message));
+                }
+                if ui
+                    .button("Show all processes…")
+                    .on_hover_text(SHOW_ALL_HINT)
+                    .clicked()
+                {
+                    worker.send(HelperCommand::Start);
+                }
+            }
+            HelperState::Starting => {
+                ui.label("Waiting for administrator authentication…");
+                if ui.button("Cancel").clicked() {
+                    worker.send(HelperCommand::Stop);
+                }
+            }
+            HelperState::Active => {
+                ui.label(egui::RichText::new("Administrator access active").strong())
+                    .on_hover_text(ACTIVE_HINT);
+                if ui.button("Stop").clicked() {
+                    worker.send(HelperCommand::Stop);
+                }
             }
         });
     }
@@ -310,6 +354,7 @@ impl eframe::App for SilentWireApp {
                         shown.prepared.status.summary,
                         view::updated_text(shown.applied_at.elapsed())
                     ));
+                    self.helper_controls(ui, &shown.helper);
                 }
                 None if problem.is_none() => {
                     ui.label("Collecting connections…");
