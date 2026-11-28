@@ -41,6 +41,9 @@ pub enum Recognition {
     /// Name and path match, but the running file is not the file at that path on
     /// this system (for example inside a container).
     DifferentFile(&'static KnownProcess),
+    /// Name and path match, but the file at that path on this system cannot be read
+    /// for comparison (e.g. it no longer exists).
+    NotComparable(&'static KnownProcess),
     /// The name matches, but the executable runs from somewhere else.
     UnexpectedPath {
         /// The entry whose name matched.
@@ -108,17 +111,36 @@ pub fn recognize(process: &Process, files: &mut FileIds) -> Option<Recognition> 
             path: Arc::clone(path),
         });
     }
+    let running = process.exe_file;
     if *deleted {
-        return Some(Recognition::Replaced(entry));
+        // A program updated in place stays on the same file system; one deleted on
+        // another (e.g. a tmpfs in a user's own namespace) is a different file.
+        let other_device = match (running, files.get(path)) {
+            (Some(running), Some(current)) => running.dev != current.dev,
+            _ => false,
+        };
+        return Some(if other_device {
+            Recognition::DifferentFile(entry)
+        } else {
+            Recognition::Replaced(entry)
+        });
     }
-    let Some(running) = process.exe_file else {
+    let Some(running) = running else {
         return Some(Recognition::NameOnly(entry));
     };
-    Some(if files.get(path) == Some(running) {
-        Recognition::Verified(entry)
-    } else {
-        Recognition::DifferentFile(entry)
+    Some(match files.get(path) {
+        Some(current) if current == running => Recognition::Verified(entry),
+        Some(_) => Recognition::DifferentFile(entry),
+        None => Recognition::NotComparable(entry),
     })
+}
+
+/// `true` if `path` matches an expected path of any known program. The process scan
+/// reads the running file's identity only for such paths.
+pub(crate) fn is_expected_path(path: &str) -> bool {
+    KNOWN_PROCESSES
+        .iter()
+        .any(|k| k.paths.iter().any(|p| path_matches(p, path)))
 }
 
 /// Hover text for a recognition, ready for display: the actual path is escaped and
@@ -133,7 +155,12 @@ pub fn explanation(recognition: &Recognition) -> String {
         Recognition::Replaced(entry) => qualified(
             entry,
             "not verified: its program file was replaced or removed while it runs, \
-             usually by an update; restarting it uses the current file",
+             usually by an update; restarting it runs the current file",
+        ),
+        Recognition::NotComparable(entry) => qualified(
+            entry,
+            "not verified: the file at this path on this system could not be read for \
+             comparison",
         ),
         Recognition::DifferentFile(entry) => qualified(
             entry,
@@ -453,9 +480,14 @@ mod tests {
                 "sshd (not verified: it runs a different file than the one at this path"
             )
         );
-        // Also when the expected file does not exist on this system.
+    }
+
+    #[test]
+    fn missing_expected_file_is_not_comparable() {
+        let p = process("sshd", at("/usr/sbin/sshd", false));
         let r = recognize(&p, &mut FileIds::with_lookup(|_| None)).unwrap();
-        assert_eq!(r, Recognition::DifferentFile(entry("sshd")));
+        assert_eq!(r, Recognition::NotComparable(entry("sshd")));
+        assert!(explanation(&r).contains("could not be read for comparison"));
     }
 
     #[test]
@@ -463,6 +495,29 @@ mod tests {
         let r = recognized(&process("sshd", at("/usr/sbin/sshd", true)));
         assert_eq!(r, Recognition::Replaced(entry("sshd")));
         assert!(explanation(&r).contains("replaced or removed while it runs"));
+        // Unknown identities cannot show another device: still "replaced".
+        let p = Process {
+            exe_file: None,
+            ..process("sshd", at("/usr/sbin/sshd", true))
+        };
+        assert_eq!(recognized(&p), Recognition::Replaced(entry("sshd")));
+    }
+
+    #[test]
+    fn file_deleted_on_another_device_is_a_different_file() {
+        let p = Process {
+            exe_file: Some(FileId { dev: 45, ino: 7 }),
+            ..process("sshd", at("/usr/sbin/sshd", true))
+        };
+        assert_eq!(recognized(&p), Recognition::DifferentFile(entry("sshd")));
+    }
+
+    #[test]
+    fn expected_paths_are_recognised_for_the_scan() {
+        assert!(is_expected_path("/usr/sbin/sshd"));
+        assert!(is_expected_path("/snap/firefox/1/usr/lib/firefox/firefox"));
+        assert!(!is_expected_path("/home/u/sshd"));
+        assert!(!is_expected_path("/usr/sbin"));
     }
 
     #[test]

@@ -58,8 +58,9 @@ flagged for review (hover for the explanation); "Flagged only" shows just those.
 and protected processes show the process as "unknown" (hover for an explanation).
 Hovering over a process also explains common Ubuntu programs (for example
 `avahi-daemon`, `systemd-resolved`, `NetworkManager`). The explanation counts as verified
-only when the program runs from its usual file; otherwise it is marked "identified by name
-only" or "unexpected location".
+only when the program runs its usually installed file; otherwise it is marked as not
+verified (identified by name only, a different or replaced file) or as an "unexpected
+location".
 Tested in GNOME on X11 (Ubuntu 20.04).
 
 ## Building and Checking (development)

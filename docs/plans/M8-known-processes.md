@@ -2,8 +2,9 @@
 
 **Status:** Approved (2026-11-28, D63: list as proposed; NFR re-measurement skipped; `.deb` 0.2.0)
 **Requirements:** FR-005 (approved, D62, D63)
-**Architecture:** no change; data and matching in `silentwire-core`, display in
-`silentwire` (`view.rs`)
+**Architecture:** data and matching in `silentwire-core`, display in `silentwire`
+(`view.rs`); after the reviews (D66, D67) the process scan also records the identity
+of known programs' running files and the helper protocol carries it (`SWH2`)
 **Branch:** `m8-known-processes` (from `master` after M7)
 
 ## 1. Scope
@@ -86,10 +87,12 @@ pub fn explanation(recognition: &Recognition) -> String; // display-ready text
 - Both `/lib/…` and `/usr/lib/…`, `/sbin/…` and `/usr/sbin/…` are listed where they
   apply: the reference machine has no merged `/usr` (checked 2026-11-28), newer Ubuntu
   releases do.
-- `view::process_hint` appends the distinct explanations of the listed processes
-  after an empty line: unexpected locations first, at most 5, then "and N more
-  descriptions". The hint is built once per snapshot (every 2 s) on the collector
-  thread, not per frame.
+- `view::process_hint` appends the distinct explanations after an empty line:
+  unexpected locations, then different or replaced files (both taken from all
+  processes of the socket), then descriptions of the listed processes; at most 5,
+  then "and N more descriptions or warnings". De-duplication uses a hash set and
+  only shown texts are stored. The hint is built once per snapshot (every 2 s) on
+  the collector thread, not per frame.
 - The actual path is escaped, shortened and quoted with the shared `text` functions
   (`quoted_path`, moved there from `detect`); names and descriptions are constants.
 
@@ -140,7 +143,8 @@ None. No new crates, no system packages.
 ## 6. Testing Strategy
 
 - `known.rs` unit tests:
-  - verified, deleted-but-verified, name only, unexpected path, unlisted;
+  - verified, different file, replaced (same or other device), not comparable, name
+    only, unexpected path, unlisted;
   - `*` matches exactly one segment (not zero, not `a/b`);
   - name matching is exact and case-sensitive.
 - List sanity test: names unique, ≤ 15 bytes; paths absolute and free of `..`;
@@ -158,11 +162,13 @@ None. No new crates, no system packages.
 - All FR-005 acceptance criteria pass by the tests above and the live check.
 - Definition of Done (DEVELOPMENT.md §1); architecture, code and security reviews
   done; critical/high findings fixed.
-- No performance re-measurement (D63): per snapshot, each listed process of each
-  socket is compared with about 30 names, and each recognised row stores a copy of
-  its description (150–300 bytes) in its hover text; for a few hundred browser
-  sockets that is tens of KB. The NFR load script's sockets belong to `python3`, which
-  is not listed, so a re-measurement would not exercise this code anyway.
+- No performance re-measurement (D63): per snapshot, each process of each socket is
+  compared with about 30 names; the scan adds one `stat` and one `readlink` per
+  process whose executable is at an expected path, and the window one `stat` per
+  distinct expected path; each recognised row stores a copy of its description
+  (150–300 bytes) in its hover text. For a few hundred browser sockets that is tens
+  of KB. The NFR load script's sockets belong to `python3`, which is not listed, so a
+  re-measurement would not exercise this code anyway.
 
 ## 8. Decisions Requiring Approval
 

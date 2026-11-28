@@ -283,8 +283,22 @@ checking.
   Ubuntu's `docker.io` package) and from package layouts of later releases; other
   installations (e.g. the Docker snap) are reported as an unexpected location.
 - `/opt/google/…` is only as trustworthy as the permissions of `/opt`.
-- The hover text shows at most 5 distinct descriptions per connection, unexpected
-  locations first, and counts the rest.
+- The hover text shows at most 5 distinct descriptions or warnings per connection:
+  unexpected locations, then different or replaced files (from all processes of the
+  connection), then descriptions of the listed processes; the rest is counted.
+- The identity of a running file is read only when its path is an expected path
+  (root-owned local directories), so a program on a hung network or FUSE mount
+  cannot stall the scan. Systems with `/usr` on a network file system are not
+  covered by this protection.
+- One refresh is one moment: during a package upgrade a program can show "different
+  file" for one refresh before it shows "replaced". A program that replaces itself
+  (exec) between the reads is shown unverified for that refresh.
+- Electron applications such as `code` can run arbitrary scripts with their own,
+  verified executable (`ELECTRON_RUN_AS_NODE`); verification covers the program file
+  only.
+- When the expected file cannot be read on this system (e.g. a snap revision that
+  was removed while the program runs), the description is marked "could not be read
+  for comparison".
 
 ---
 

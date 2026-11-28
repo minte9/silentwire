@@ -306,7 +306,7 @@ impl FrameDecoder {
             return Err(ProtocolError("too many processes in response"));
         }
         let fields = fields(line, 6)?;
-        let [_, inode, pid, name, exe, ns] = fields.as_slice() else {
+        let [_, inode, pid, name, exe, file] = fields.as_slice() else {
             return Err(ProtocolError("malformed process line"));
         };
         let inode: u64 = decimal(inode)?;
@@ -332,7 +332,7 @@ impl FrameDecoder {
             }
             _ => return Err(ProtocolError("malformed executable field")),
         };
-        let exe_file = match *ns {
+        let exe_file = match *file {
             b"U" => None,
             [b'I', rest @ ..] => {
                 let mut parts = rest.splitn(2, |&b| b == b':');

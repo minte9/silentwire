@@ -5,6 +5,7 @@
 //! without a window. All untrusted text (usernames, process names, error messages) is
 //! escaped with the core's shared escaping function.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use silentwire_core::filter::{Filter, FilterKey, StateCategory};
@@ -291,32 +292,43 @@ fn process_hint(list: &[Process], files: &mut known::FileIds) -> String {
     if list.len() > MAX_PROCESSES_IN_HINT {
         lines.push(format!("and {} more", list.len() - MAX_PROCESSES_IN_HINT));
     }
-    let mut blocks: Vec<(u8, String)> = Vec::new();
+    // Rank 0: unexpected location, 1: other not-verified files, 2: descriptions of
+    // listed processes. Only what can be shown is kept; the rest is counted, so a
+    // long process list costs linear time and bounded memory.
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut ranked: [Vec<String>; 3] = Default::default();
+    let mut distinct = 0;
     for (i, process) in list.iter().enumerate() {
         let Some(recognition) = known::recognize(process, files) else {
             continue;
         };
         let rank = match recognition {
             known::Recognition::UnexpectedPath { .. } => 0,
-            known::Recognition::DifferentFile(_) => 1,
+            known::Recognition::DifferentFile(_) | known::Recognition::Replaced(_) => 1,
             _ if i >= MAX_PROCESSES_IN_HINT => continue,
             _ => 2,
         };
         let text = known::explanation(&recognition);
-        if !blocks.iter().any(|(_, t)| *t == text) {
-            blocks.push((rank, text));
+        if seen.contains(&text) {
+            continue;
+        }
+        seen.insert(text.clone());
+        distinct += 1;
+        if let Some(bucket) = ranked.get_mut(rank)
+            && bucket.len() < MAX_DESCRIPTIONS_IN_HINT
+        {
+            bucket.push(text);
         }
     }
-    blocks.sort_by_key(|(rank, _)| *rank); // stable: list order within a rank
-    if !blocks.is_empty() {
-        let omitted = blocks.len().saturating_sub(MAX_DESCRIPTIONS_IN_HINT);
+    if distinct > 0 {
+        let blocks: Vec<String> = ranked
+            .into_iter()
+            .flatten()
+            .take(MAX_DESCRIPTIONS_IN_HINT)
+            .collect();
+        let omitted = distinct - blocks.len();
         lines.push(String::new());
-        lines.extend(
-            blocks
-                .into_iter()
-                .take(MAX_DESCRIPTIONS_IN_HINT)
-                .map(|(_, text)| text),
-        );
+        lines.extend(blocks);
         if omitted > 0 {
             lines.push(format!("and {omitted} more descriptions or warnings"));
         }
@@ -691,6 +703,45 @@ mod tests {
             "{hint}"
         );
         assert!(lines[4].starts_with("cupsd: Printing system"), "{hint}");
+    }
+
+    #[test]
+    fn many_distinct_warnings_are_counted_not_listed() {
+        let list: Vec<Process> = (1..=2000)
+            .map(|pid| proc_at(pid, "sshd", Some(&format!("/tmp/{pid}"))))
+            .collect();
+        let hint = cell_of(&Processes::Observed(list)).hint.unwrap();
+        let warnings = hint
+            .lines()
+            .filter(|l| l.starts_with("sshd: unexpected"))
+            .count();
+        assert_eq!(warnings, MAX_DESCRIPTIONS_IN_HINT);
+        assert!(
+            hint.ends_with("\nand 1995 more descriptions or warnings"),
+            "{hint}"
+        );
+    }
+
+    #[test]
+    fn replaced_and_different_files_of_unlisted_processes_are_shown() {
+        let mut list: Vec<Process> = (1..=25).map(|pid| proc_at(pid, "w", None)).collect();
+        let mut replaced = proc_at(30, "cupsd", None);
+        replaced.exe = silentwire_core::Executable::Path {
+            path: "/usr/sbin/cupsd".into(),
+            deleted: true,
+        };
+        let mut different = proc_at(31, "sshd", Some("/usr/sbin/sshd"));
+        different.exe_file = Some(silentwire_core::FileId { dev: 99, ino: 1 });
+        list.extend([replaced, different]);
+        let hint = cell_of(&Processes::Observed(list)).hint.unwrap();
+        assert!(
+            hint.contains("\ncupsd (not verified: its program file was replaced"),
+            "{hint}"
+        );
+        assert!(
+            hint.contains("\nsshd (not verified: it runs a different file"),
+            "{hint}"
+        );
     }
 
     #[test]
