@@ -130,6 +130,10 @@ dpkg-deb -c target/deb/silentwire_0.1.0_amd64.deb         # 10 files, all root/r
 
 ```bash
 sudo apt install ./target/deb/silentwire_0.1.0_amd64.deb
+# A rebuilt package with the same version (all test builds are 0.1.0) is skipped by
+# apt ("already the newest version"); close SilentWire, then force it:
+sudo apt install --reinstall ./target/deb/silentwire_0.1.0_amd64.deb
+dpkg --verify silentwire && echo "installed files match the package"
 ```
 
 | # | Check | Command or action | Expected |
