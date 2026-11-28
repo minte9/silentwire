@@ -272,8 +272,8 @@ pub fn process_cell(processes: &Processes) -> Cell {
 
 /// One line per process ("PID 812: sshd"), so the PID is unambiguous even if a name
 /// imitates the "name (pid)" format. Below, after an empty line, the descriptions of
-/// known processes (FR-005), each distinct text once, at most
-/// [`MAX_DESCRIPTIONS_IN_HINT`].
+/// known processes (FR-005): each distinct text once, unexpected locations first so
+/// the cap of [`MAX_DESCRIPTIONS_IN_HINT`] never hides one behind plain descriptions.
 fn process_hint(list: &[Process]) -> String {
     let listed = list.get(..MAX_PROCESSES_IN_HINT).unwrap_or(list);
     let mut lines: Vec<String> = listed
@@ -283,19 +283,27 @@ fn process_hint(list: &[Process]) -> String {
     if list.len() > MAX_PROCESSES_IN_HINT {
         lines.push(format!("and {} more", list.len() - MAX_PROCESSES_IN_HINT));
     }
+    let mut warnings: Vec<String> = Vec::new();
     let mut descriptions: Vec<String> = Vec::new();
-    for p in listed {
-        if let Some(recognition) = known::recognize(p) {
-            let text = known::explanation(p, recognition);
-            if !descriptions.contains(&text) {
-                descriptions.push(text);
-            }
+    for recognition in listed.iter().filter_map(known::recognize) {
+        let target = match recognition {
+            known::Recognition::UnexpectedPath { .. } => &mut warnings,
+            _ => &mut descriptions,
+        };
+        let text = known::explanation(&recognition);
+        if !target.contains(&text) {
+            target.push(text);
         }
     }
-    if !descriptions.is_empty() {
-        descriptions.truncate(MAX_DESCRIPTIONS_IN_HINT);
+    warnings.append(&mut descriptions);
+    if !warnings.is_empty() {
+        let omitted = warnings.len().saturating_sub(MAX_DESCRIPTIONS_IN_HINT);
+        warnings.truncate(MAX_DESCRIPTIONS_IN_HINT);
         lines.push(String::new());
-        lines.extend(descriptions);
+        lines.extend(warnings);
+        if omitted > 0 {
+            lines.push(format!("and {omitted} more descriptions"));
+        }
     }
     lines.join("\n")
 }
@@ -614,21 +622,43 @@ mod tests {
     }
 
     #[test]
-    fn descriptions_are_capped() {
+    fn descriptions_are_capped_but_unexpected_locations_come_first() {
         let names = [
             "sshd", "cupsd", "smbd", "nmbd", "snapd", "dockerd", "chronyd",
         ];
-        let list: Vec<Process> = names
+        let mut list: Vec<Process> = names
             .iter()
             .enumerate()
             .map(|(i, n)| proc_at(i as u32 + 1, n, None))
             .collect();
+        list.push(proc_at(99, "rpcbind", Some("/tmp/rpcbind")));
         let hint = process_cell(&Processes::Observed(list)).hint.unwrap();
-        assert_eq!(
-            hint.lines().count(),
-            names.len() + 1 + MAX_DESCRIPTIONS_IN_HINT
-        );
-        assert!(!hint.contains("chronyd (identified"));
+        let lines: Vec<&str> = hint.lines().collect();
+        assert_eq!(lines.len(), 8 + 1 + MAX_DESCRIPTIONS_IN_HINT + 1, "{hint}");
+        assert!(lines[9].starts_with("rpcbind: unexpected location `/tmp/rpcbind`"));
+        assert_eq!(*lines.last().unwrap(), "and 3 more descriptions");
+    }
+
+    #[test]
+    fn replaced_program_file_is_noted() {
+        let mut p = proc_at(3, "sshd", None);
+        p.exe = silentwire_core::Executable::Path {
+            path: "/usr/sbin/sshd".into(),
+            deleted: true,
+        };
+        let hint = process_cell(&Processes::Observed(vec![p])).hint.unwrap();
+        assert!(hint.contains("\nsshd: OpenSSH server"));
+        assert!(hint.contains("replaced or removed while it runs"));
+    }
+
+    #[test]
+    fn hostile_unexpected_path_stays_escaped_and_bounded() {
+        let path = format!("/tmp/\u{1b}[2J\u{202E}{}", "x".repeat(5000));
+        let hint = process_cell(&Processes::Observed(vec![proc_at(4, "sshd", Some(&path))]))
+            .hint
+            .unwrap();
+        assert!(!hint.contains('\u{1b}') && !hint.contains('\u{202E}'));
+        assert!(hint.len() < 1000, "{} bytes", hint.len());
     }
 
     #[test]

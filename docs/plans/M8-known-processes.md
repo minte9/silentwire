@@ -14,70 +14,77 @@
   matching function.
 - `view.rs`: the Process cell hover text gets one block per listed process.
 - Tests (§6), README note, FR-005 status update.
+- Version 0.2.0 and rebuilt `.deb` for the Product Owner to reinstall (D63).
 
 ### Out of scope
 
 - Detection rule for mismatches (D62), user-editable lists, online lookups (D8).
 - Interpreter-run programs (e.g. `unattended-upgrade`, a Python script).
-- Package version bump and reinstall check, unless the Product Owner asks (§8, decision 3).
 
 ## 2. What the User Will See
+
+(As implemented; the draft showed slightly different wording.)
 
 Hover over `avahi-daemon (1269)` with Show all processes active:
 
 ```
 PID 1269: avahi-daemon
-Local network discovery (mDNS/DNS-SD, like Apple Bonjour): resolves .local names
-and finds printers, scanners and media devices. UDP 5353 is the mDNS port; a
-random UDP port carries its own queries.
+
+avahi-daemon: Local network discovery (mDNS/DNS-SD, like Apple Bonjour): resolves
+.local names and finds printers, scanners and media devices. UDP 5353 is …
 ```
 
 Same process without Show all processes (path unreadable):
 
 ```
 PID 1269: avahi-daemon
-Identified by name only, not verified:
-Local network discovery (mDNS/DNS-SD, …) …
+
+avahi-daemon (identified by name only, not verified): Local network discovery …
 ```
 
 A process named `sshd` running from `/tmp/x`:
 
 ```
 PID 4242: sshd
-Unexpected location for "sshd": /tmp/x (expected /usr/sbin/sshd).
-This can be a separate installation or a program using a familiar name.
+
+sshd: unexpected location `/tmp/x` (expected `/usr/sbin/sshd`). This can be a
+separate installation or a program using a familiar name.
 ```
 
-## 3. Design
+## 3. Design (as implemented)
 
 ```rust
 // silentwire-core/src/known.rs
 pub struct KnownProcess {
-    pub name: &'static str,          // comm, ≤ 15 bytes
+    pub name: &'static str,             // comm, ≤ 15 bytes
     pub paths: &'static [&'static str], // exact, or one `*` = one path segment
     pub description: &'static str,
 }
 
-pub enum Recognition<'a> {
-    Verified { entry: &'a KnownProcess, deleted: bool },
-    NameOnly(&'a KnownProcess),                 // exe Unknown
-    UnexpectedPath { entry: &'a KnownProcess }, // exe path differs
+pub enum Recognition {
+    Verified { entry: &'static KnownProcess, deleted: bool },
+    NameOnly(&'static KnownProcess),                                 // exe unknown
+    UnexpectedPath { entry: &'static KnownProcess, path: Arc<str> }, // exe differs
 }
 
-pub fn recognize(process: &Process) -> Option<Recognition<'static>>;
+pub fn recognize(process: &Process) -> Option<Recognition>;
+pub fn explanation(recognition: &Recognition) -> String; // display-ready text
 ```
 
 - Lookup by exact `comm` match over a static slice (about 30 entries; a linear scan
   is cheaper than any map at this size). No new dependencies.
-- Path pattern: `*` matches exactly one non-empty segment without `/` (snap revision
-  numbers such as `/snap/firefox/*/usr/lib/firefox/firefox`). No other wildcards.
+- Path pattern: `*` matches exactly one non-empty segment other than `.` and `..`
+  (snap revision numbers such as `/snap/firefox/*/usr/lib/firefox/firefox`). No other
+  wildcards.
 - Both `/lib/…` and `/usr/lib/…`, `/sbin/…` and `/usr/sbin/…` are listed where they
   apply: the reference machine has no merged `/usr` (checked 2026-11-28), newer Ubuntu
   releases do.
-- `view::process_hint` calls `recognize` for each listed process and appends the
-  text. The hint is built once per snapshot (every 2 s), not per frame, as today.
-- All process-supplied values (name, path) are escaped as today; descriptions are
-  constant strings.
+- `view::process_hint` appends the distinct explanations of the listed processes
+  after an empty line: unexpected locations first, at most 5, then "and N more
+  descriptions". The hint is built once per snapshot (every 2 s) on the collector
+  thread, not per frame.
+- The actual path is escaped, shortened and quoted with the shared `text` functions
+  (`quoted_path`, moved there from `detect`); names and descriptions are constants.
 
 ## 4. Proposed List (for review)
 
@@ -102,8 +109,8 @@ and `/usr/x` forms are listed.
 | `rpcbind` | `[u]/sbin/rpcbind` | Maps RPC services to ports (port 111), needed for NFS file sharing. |
 | `smbd` | `/usr/sbin/smbd` | Samba file and printer sharing with Windows computers (TCP 445, 139). |
 | `nmbd` | `/usr/sbin/nmbd` | Samba name service for Windows network browsing (UDP 137, 138). |
-| `snapd` | `/usr/lib/snapd/snapd` | Snap package service: checks for and downloads snap updates from the Snap Store over HTTPS. |
-| `packagekitd` | `/usr/lib/packagekit/packagekitd` | Software update backend for Ubuntu Software and Software Updater; downloads package lists and updates. |
+| `snapd` | `/usr/lib/snapd/snapd`, `/snap/snapd/*/usr/lib/snapd/snapd`, `/snap/core/*/usr/lib/snapd/snapd` (added after review, D64) | Snap package service: checks for and downloads snap updates from the Snap Store over HTTPS. |
+| `packagekitd` | `/usr/lib/packagekit/packagekitd`, `/usr/libexec/packagekitd` (22.04+, added after review, D64) | Software update backend for Ubuntu Software and Software Updater; downloads package lists and updates. |
 | `fwupd` | `/usr/libexec/fwupd/fwupd`, `/usr/lib/fwupd/fwupd` | Firmware update service; downloads firmware metadata from the Linux Vendor Firmware Service (LVFS). |
 | `geoclue` | `/usr/libexec/geoclue`, `/usr/lib/geoclue-2.0/geoclue` | Location service for applications; may contact an online Wi-Fi location service. |
 | `goa-daemon` | `/usr/libexec/goa-daemon`, `/usr/lib/gnome-online-accounts/goa-daemon` | GNOME Online Accounts: keeps signed-in accounts (Google, Microsoft, Nextcloud…) connected. |
@@ -111,7 +118,7 @@ and `/usr/x` forms are listed.
 | `dockerd` | `/usr/bin/dockerd` | Docker engine: runs containers and downloads images from registries. |
 | `docker-proxy` | `/usr/bin/docker-proxy`, `/usr/libexec/docker/docker-proxy` | Forwards a published container port; one listener per published port. |
 | `containerd` | `/usr/bin/containerd` | Container runtime used by Docker. |
-| `chrome` | `/opt/google/chrome/chrome`, `/snap/chromium/*/usr/lib/chromium-browser/chrome` | Google Chrome or Chromium web browser. Many HTTPS connections (TCP 443, and UDP 443 for QUIC); UDP 5353 for finding cast devices. |
+| `chrome` | `/opt/google/chrome/chrome`, `/opt/google/chrome-beta/chrome`, `/opt/google/chrome-unstable/chrome` (added after review, D64), `/snap/chromium/*/usr/lib/chromium-browser/chrome` | Google Chrome or Chromium web browser. Many HTTPS connections (TCP 443, and UDP 443 for QUIC); UDP 5353 for finding cast devices. |
 | `firefox` | `/usr/lib/firefox/firefox`, `/snap/firefox/*/usr/lib/firefox/firefox` | Firefox web browser. Many HTTPS connections (TCP 443, and UDP 443 for HTTP/3). |
 | `Socket Process` | same as `firefox` | Firefox's network process: Firefox makes its web connections from here. |
 | `thunderbird` | `/usr/lib/thunderbird/thunderbird`, `/snap/thunderbird/*/usr/lib/thunderbird/thunderbird` | Thunderbird mail client: mail servers (IMAP 993, SMTP 465/587) and HTTPS. |
@@ -144,8 +151,11 @@ None. No new crates, no system packages.
 - All FR-005 acceptance criteria pass by the tests above and the live check.
 - Definition of Done (DEVELOPMENT.md §1); architecture, code and security reviews
   done; critical/high findings fixed.
-- No performance re-measurement: the change adds at most about 30 string
-  comparisons per process every 2 s (decision 2).
+- No performance re-measurement (D63): per snapshot, each listed process of each
+  socket is compared with about 30 names, and each recognised row stores a copy of
+  its description (150–300 bytes) in its hover text; for a few hundred browser
+  sockets that is tens of KB. The NFR load script's sockets belong to `python3`, which
+  is not listed, so a re-measurement would not exercise this code anyway.
 
 ## 8. Decisions Requiring Approval
 

@@ -219,7 +219,7 @@ As an Ubuntu user, I want to see which process owns every connection, including 
 
 **Priority:** Could have
 
-**Status:** Approved (2026-11-28, D62, D63)
+**Status:** Approved (2026-11-28, D62, D63; list paths and known limitations extended after the M8 reviews, D64)
 
 ### User Story
 
@@ -268,6 +268,15 @@ checking.
   `/usr/local`) are reported as an unexpected location.
 - Process names are at most 15 characters (kernel limit); the list uses the
   shortened names.
+- A verified match covers only the program file's location, not its configuration,
+  arguments or the user it runs as (for example, a user can start `/usr/sbin/sshd`
+  with their own configuration on another port).
+- Expected paths were checked on the reference machine (Ubuntu 20.04, Docker from
+  Ubuntu's `docker.io` package) and from package layouts of later releases; other
+  installations (e.g. the Docker snap) are reported as an unexpected location.
+- `/opt/google/…` is only as trustworthy as the permissions of `/opt`.
+- The hover text shows at most 5 distinct descriptions per connection, unexpected
+  locations first, and counts the rest.
 
 ---
 

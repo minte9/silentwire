@@ -5,8 +5,10 @@
 //! matches one of the entry's expected paths too, because any program can choose its
 //! own name. The list is data in the program: no files, no network (D8).
 
-use crate::detect::quoted_path;
+use std::sync::Arc;
+
 use crate::model::{Executable, Process};
+use crate::text::quoted_path;
 
 /// A program in the built-in list.
 #[derive(Debug, PartialEq, Eq)]
@@ -21,7 +23,7 @@ pub struct KnownProcess {
 }
 
 /// How a process matched the list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recognition {
     /// Name and executable path match.
     Verified {
@@ -33,7 +35,12 @@ pub enum Recognition {
     /// The name matches, but the executable path is not readable.
     NameOnly(&'static KnownProcess),
     /// The name matches, but the executable runs from somewhere else.
-    UnexpectedPath(&'static KnownProcess),
+    UnexpectedPath {
+        /// The entry whose name matched.
+        entry: &'static KnownProcess,
+        /// The actual executable path (untrusted).
+        path: Arc<str>,
+    },
 }
 
 /// Recognises `process`, or `None` if its name is not in the list.
@@ -48,16 +55,19 @@ pub fn recognize(process: &Process) -> Option<Recognition> {
                     deleted: *deleted,
                 }
             } else {
-                Recognition::UnexpectedPath(entry)
+                Recognition::UnexpectedPath {
+                    entry,
+                    path: Arc::clone(path),
+                }
             }
         }
     })
 }
 
-/// Hover text for a recognised process, ready for display: the process path is
-/// escaped and shortened; everything else is constant text.
-pub fn explanation(process: &Process, recognition: Recognition) -> String {
-    match recognition {
+/// Hover text for a recognition, ready for display: the actual path is escaped and
+/// shortened; everything else is constant text.
+pub fn explanation(recognition: &Recognition) -> String {
+    match *recognition {
         Recognition::Verified { entry, deleted } => {
             let mut text = format!("{}: {}", entry.name, entry.description);
             if deleted {
@@ -72,17 +82,13 @@ pub fn explanation(process: &Process, recognition: Recognition) -> String {
             "{} (identified by name only, not verified): {}",
             entry.name, entry.description
         ),
-        Recognition::UnexpectedPath(entry) => {
-            let actual = match &process.exe {
-                Executable::Path { path, .. } => quoted_path(path),
-                Executable::Unknown => "an unknown path".to_string(),
-            };
+        Recognition::UnexpectedPath { entry, ref path } => {
             let expected: Vec<String> = entry.paths.iter().map(|p| format!("`{p}`")).collect();
             format!(
                 "{}: unexpected location {} (expected {}). This can be a separate \
                  installation or a program using a familiar name.",
                 entry.name,
-                actual,
+                quoted_path(path),
                 expected.join(" or ")
             )
         }
@@ -112,18 +118,16 @@ fn path_matches(pattern: &str, path: &str) -> bool {
     }
 }
 
-const SYSTEMD: &[&str] = &["/lib/systemd/systemd", "/usr/lib/systemd/systemd"];
 const FIREFOX: &[&str] = &[
     "/usr/lib/firefox/firefox",
     "/snap/firefox/*/usr/lib/firefox/firefox",
 ];
-const NTP: &str = "Keeps the clock correct using NTP time servers (UDP 123).";
 
 /// The built-in list (M8 plan §4).
 pub const KNOWN_PROCESSES: &[KnownProcess] = &[
     KnownProcess {
         name: "systemd",
-        paths: SYSTEMD,
+        paths: &["/lib/systemd/systemd", "/usr/lib/systemd/systemd"],
         description: "Service manager. Holds listening sockets for socket-activated services \
             and starts the service on the first connection.",
     },
@@ -188,7 +192,7 @@ pub const KNOWN_PROCESSES: &[KnownProcess] = &[
     KnownProcess {
         name: "ntpd",
         paths: &["/usr/sbin/ntpd"],
-        description: NTP,
+        description: "Keeps the clock correct using NTP time servers (UDP 123).",
     },
     KnownProcess {
         name: "cupsd",
@@ -226,13 +230,21 @@ pub const KNOWN_PROCESSES: &[KnownProcess] = &[
     },
     KnownProcess {
         name: "snapd",
-        paths: &["/usr/lib/snapd/snapd"],
+        // snapd re-executes itself from the snapd or core snap when that is newer.
+        paths: &[
+            "/usr/lib/snapd/snapd",
+            "/snap/snapd/*/usr/lib/snapd/snapd",
+            "/snap/core/*/usr/lib/snapd/snapd",
+        ],
         description: "Snap package service: checks for and downloads snap updates from the \
             Snap Store over HTTPS.",
     },
     KnownProcess {
         name: "packagekitd",
-        paths: &["/usr/lib/packagekit/packagekitd"],
+        paths: &[
+            "/usr/lib/packagekit/packagekitd",
+            "/usr/libexec/packagekitd",
+        ],
         description: "Software update backend for Ubuntu Software and Software Updater; \
             downloads package lists and updates.",
     },
@@ -283,6 +295,8 @@ pub const KNOWN_PROCESSES: &[KnownProcess] = &[
         name: "chrome",
         paths: &[
             "/opt/google/chrome/chrome",
+            "/opt/google/chrome-beta/chrome",
+            "/opt/google/chrome-unstable/chrome",
             "/snap/chromium/*/usr/lib/chromium-browser/chrome",
         ],
         description: "Google Chrome or Chromium web browser. Many HTTPS connections (TCP \
@@ -351,7 +365,7 @@ mod tests {
                 deleted: false
             }
         );
-        let text = explanation(&p, r);
+        let text = explanation(&r);
         assert!(text.starts_with("avahi-daemon: Local network discovery"));
         assert!(!text.contains("Note:"));
     }
@@ -361,7 +375,7 @@ mod tests {
         let p = process("sshd", at("/usr/sbin/sshd", true));
         let r = recognize(&p).unwrap();
         assert!(matches!(r, Recognition::Verified { deleted: true, .. }));
-        assert!(explanation(&p, r).contains("replaced or removed while it runs"));
+        assert!(explanation(&r).contains("replaced or removed while it runs"));
     }
 
     #[test]
@@ -369,15 +383,21 @@ mod tests {
         let p = process("cupsd", Executable::Unknown);
         let r = recognize(&p).unwrap();
         assert_eq!(r, Recognition::NameOnly(entry("cupsd")));
-        assert!(explanation(&p, r).starts_with("cupsd (identified by name only, not verified): "));
+        assert!(explanation(&r).starts_with("cupsd (identified by name only, not verified): "));
     }
 
     #[test]
     fn other_path_is_unexpected_and_shows_no_description() {
         let p = process("sshd", at("/tmp/x", false));
         let r = recognize(&p).unwrap();
-        assert_eq!(r, Recognition::UnexpectedPath(entry("sshd")));
-        let text = explanation(&p, r);
+        assert_eq!(
+            r,
+            Recognition::UnexpectedPath {
+                entry: entry("sshd"),
+                path: "/tmp/x".into()
+            }
+        );
+        let text = explanation(&r);
         assert_eq!(
             text,
             "sshd: unexpected location `/tmp/x` (expected `/usr/sbin/sshd`). This can be a \
@@ -390,13 +410,13 @@ mod tests {
     fn unexpected_path_is_escaped_and_shortened() {
         let long = format!("/tmp/{}\u{1b}[2J`x", "a".repeat(400));
         let p = process("sshd", at(&long, false));
-        let text = explanation(&p, recognize(&p).unwrap());
+        let text = explanation(&recognize(&p).unwrap());
         assert!(!text.contains('\u{1b}'));
         assert!(text.contains('…'));
         assert!(text.len() < 600);
         // Backticks in the path cannot close the quotation early.
         let p = process("sshd", at("/tmp/a` (expected `/usr/sbin/sshd", false));
-        let text = explanation(&p, recognize(&p).unwrap());
+        let text = explanation(&recognize(&p).unwrap());
         assert!(text.contains("/tmp/a\\u{60} (expected \\u{60}/usr/sbin/sshd`"));
     }
 

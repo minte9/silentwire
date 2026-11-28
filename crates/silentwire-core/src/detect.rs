@@ -14,7 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use crate::model::{
     Executable, Finding, Process, Processes, Protocol, Rule, Severity, Snapshot, Socket, State,
 };
-use crate::text::{display_name, escape_text};
+use crate::text::{display_name, quoted, quoted_path, shown_path};
 
 /// DET-001: temporary directories (the directory itself and everything below it).
 pub const TEMP_DIRS: [&str; 3] = ["/tmp", "/var/tmp", "/dev/shm"];
@@ -26,8 +26,7 @@ pub const COMMON_PORTS: [u16; 11] = [22, 53, 80, 443, 853, 993, 995, 465, 587, 1
 /// remote addresses is flagged.
 pub const MANY_REMOTES_THRESHOLD: usize = 50;
 
-/// Longest path shown in an explanation; longer paths are shortened with "…".
-pub const MAX_PATH_IN_EXPLANATION: usize = 256;
+pub use crate::text::MAX_PATH_IN_EXPLANATION;
 
 /// Processes named in a DET-003/DET-004 explanation; further ones are counted.
 const MAX_PROCESSES_NAMED: usize = 3;
@@ -62,28 +61,6 @@ pub fn detect(snapshot: &mut Snapshot) {
 /// Orders findings so the most severe come first (stable within a severity).
 pub fn sort_most_severe_first(findings: &mut [Finding]) {
     findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
-}
-
-/// A value inside backticks: escaped, with backticks escaped too.
-fn quoted(value: &str) -> String {
-    format!("`{}`", value.replace('`', "\\u{60}"))
-}
-
-/// A path for an explanation: escaped and shortened if very long.
-fn shown_path(path: &str) -> String {
-    let escaped = escape_text(path);
-    if escaped.chars().count() > MAX_PATH_IN_EXPLANATION {
-        let mut short: String = escaped.chars().take(MAX_PATH_IN_EXPLANATION).collect();
-        short.push('…');
-        short
-    } else {
-        escaped
-    }
-}
-
-/// A path for an explanation, quoted.
-pub(crate) fn quoted_path(path: &str) -> String {
-    quoted(&shown_path(path))
 }
 
 fn process_label(process: &Process) -> String {
