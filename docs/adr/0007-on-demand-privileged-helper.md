@@ -1,9 +1,9 @@
 # ADR-0007 — On-Demand Privileged Helper for Process Attribution
 
-**Status:** Proposed — awaiting approval
+**Status:** Accepted (2026-11-28, D58)
 **Date:** 2026-11-28
 **Amends:** ADR-0001 (unprivileged monitoring), ADR-0005 (package contents)
-**Requirement:** FR-004 (draft)
+**Requirement:** FR-004
 
 ## Context
 
@@ -25,7 +25,7 @@ Options considered:
 | C | Port-based guesses, no privilege | None, but guessed data | Rejected (misleading) |
 | D | Run the application as root | Entire GUI stack | Rejected |
 
-## Decision (proposed)
+## Decision
 
 1. **Separate helper binary** `/usr/lib/silentwire/silentwire-helper` (new crate
    `silentwire-helper`, no GUI dependency, `forbid(unsafe_code)`). It reuses the
@@ -35,11 +35,16 @@ Options considered:
    via `pkexec`, which shows the system's administrator password prompt. If the
    password is not given, nothing changes.
 3. **Least privilege inside the helper session.** `pkexec` starts a fixed wrapper
-   that uses `setpriv` to run the helper as user `nobody` with only the
-   `CAP_SYS_PTRACE` capability (and `CAP_DAC_READ_SEARCH` only if verification
-   shows it is required), an empty bounding set otherwise, no supplementary groups and
-   `no_new_privs`. The helper therefore cannot write root-owned files or gain further
-   rights.
+   that uses `setpriv` to run the helper as user `nobody` with exactly two
+   capabilities, an empty bounding set otherwise, no supplementary groups and
+   `no_new_privs`. Both capabilities are required by the kernel:
+   `CAP_DAC_READ_SEARCH` to list another user's `/proc/<pid>/fd` directory (mode
+   0500), and `CAP_SYS_PTRACE` to read the descriptor and `exe` links (ptrace read
+   access check). The helper cannot write root-owned files or gain further rights.
+   Honest consequence: these two capabilities also allow *reading* any file and other
+   processes' memory, so a compromised helper could read secrets (for example
+   `/etc/shadow`); this is why the helper is minimal, has no input besides a
+   one-byte request, and runs only while the user wants it.
 4. **Pipe protocol, request/response.** The window writes the single line `S` to the
    helper's standard input once per refresh; the helper answers with one snapshot of
    "socket inode → PID, name, executable path" lines, names and paths hex-encoded,
@@ -52,7 +57,7 @@ Options considered:
 6. **Window stays unprivileged** and shows clearly when the helper is active
    ("Showing all processes (administrator access active)" with a Stop button).
 7. **Package:** adds the helper binary (0755, not setuid), the wrapper script and a
-   polkit action file under `/usr/share/polkit-1/actions/` (0644). Still no maintainer
+   polkit action file `/usr/share/polkit-1/actions/org.silentwire.show-all-processes.policy` (0644, `auth_admin`: password on every start). Still no maintainer
    scripts, services, capabilities on files or `setuid` (ADR-0005 otherwise unchanged).
 8. **External command:** the window executes exactly one external program, the
    absolute path `/usr/bin/pkexec` with a fixed argument (the wrapper path). This is the
@@ -63,8 +68,7 @@ Options considered:
 - With the helper active, process information (and DET-001/002/005) covers nearly all
   processes; still not visible: closing connections and processes in other network
   namespaces (containers).
-- Each start requires the administrator password (polkit `auth_admin`; see M7 plan
-  decision for caching).
+- Each start requires the administrator password (polkit `auth_admin`, D58).
 - New attack surface is limited to: the helper's `/proc` parsing (same code as today),
   the fixed wrapper, and the window's parser of the helper's output. A dedicated
   security review is required.

@@ -184,7 +184,7 @@ Common-ports list (DET-004): 22, 53, 80, 443, 853, 993, 995, 465, 587, 123, 5353
 
 **Priority:** Should have
 
-**Status:** Draft — awaiting Product Owner approval
+**Status:** Approved (2026-11-28, D58)
 
 ### User Story
 

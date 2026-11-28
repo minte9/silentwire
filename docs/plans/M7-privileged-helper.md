@@ -1,9 +1,9 @@
 # M7 — Show All Processes (On-Demand Privileged Helper): Implementation Plan
 
-**Status:** Proposed — awaiting Product Owner approval
-**Requirements:** FR-004 (draft); NFR-003, NFR-004, NFR-006 re-verified with the helper
+**Status:** Approved (2026-11-28, D58: action ID `org.silentwire.show-all-processes`; `auth_admin`; quick performance check)
+**Requirements:** FR-004; NFR-003, NFR-004, NFR-006 re-verified with the helper
 active
-**Architecture:** ADR-0007 (proposed), amending ADR-0001 and ADR-0005
+**Architecture:** ADR-0007 (accepted), amending ADR-0001 and ADR-0005
 **Branch:** `m7-privileged-helper` (from `master` after M6)
 
 ## 1. Scope
@@ -64,11 +64,11 @@ window (user)                         pkexec → wrapper (root, briefly) → hel
 1. **Start:** the window spawns `/usr/bin/pkexec /usr/lib/silentwire/silentwire-helper-start`
    with pipes for standard input and output. Polkit shows the password prompt.
 2. **Privilege drop:** the wrapper runs
-   `setpriv --reuid=nobody --regid=nogroup --clear-groups --inh-caps=-all,+sys_ptrace
-   --ambient-caps=+sys_ptrace --bounding-set=-all,+sys_ptrace --no-new-privs
-   /usr/lib/silentwire/silentwire-helper`. Exact capability flags are verified on the
-   reference machine; if reading `/proc/<pid>/fd` of other users needs
-   `CAP_DAC_READ_SEARCH` too, it is added and documented.
+   `setpriv --reuid=nobody --regid=nogroup --clear-groups` with bounding, inheritable
+   and ambient sets all `-all,+sys_ptrace,+dac_read_search`, and `--no-new-privs`.
+   Both capabilities are required (ADR-0007 §3). The capability flags were verified in
+   an unprivileged user namespace (result exactly `CapEff 0x80004`, `NoNewPrivs 1`); the
+   switch to `nobody` can only be verified with real root (installation checklist).
 3. **Protocol:** request `S\n`; response:
    - header line `SWH1 BEGIN <seq>`;
    - zero or more lines `P <inode> <pid> <hex name> <0|1 deleted> <hex path or ->`;
