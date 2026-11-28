@@ -1,6 +1,6 @@
 # M6 — Packaging: Implementation Plan
 
-**Status:** Approved (2026-11-28, D53: maintainer `minte9 <noreply@localhost>`; no Docker clean-system test; the Product Owner runs the `sudo` installation)
+**Status:** Implemented and accepted (2026-11-28, D57). Approved (2026-11-28, D53: maintainer `minte9 <noreply@localhost>`; no Docker clean-system test; the Product Owner runs the `sudo` installation)
 **Requirements:** PRODUCT.md §8 success criterion ("can be installed and used on
 Ubuntu … without requiring the desktop interface to run as root"); ADR-0005 (`.deb`,
 MIT); D38 (ship font licence texts); D40 (Mesa NSS lookup, reconsider in M6)
