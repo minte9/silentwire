@@ -283,9 +283,9 @@ mod tests {
         }
     }
 
-    const SERVING: &str = "echo 'SWH1 READY 65534 0000000000080004'; \
+    const SERVING: &str = "echo 'SWH2 READY 65534 0000000000080004'; \
         while read r; do n=$((n+1)); \
-        printf 'SWH1 BEGIN %s 3 3 0 0 -\\nP 5 7 N61 U\\nSWH1 END %s 1\\n' $n $n; done";
+        printf 'SWH2 BEGIN %s 3 3 0 0 -\\nP 5 7 N61 U S\\nSWH2 END %s 1\\n' $n $n; done";
 
     #[test]
     fn start_becomes_active_and_requests_return_processes() {
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn a_failing_helper_ends_the_session_and_can_be_restarted() {
-        let mut session = session("echo 'SWH1 READY 65534 0000000000080004'; read r; echo garbage");
+        let mut session = session("echo 'SWH2 READY 65534 0000000000080004'; read r; echo garbage");
         session.command(HelperCommand::Start);
         poll_until_settled(&mut session);
         assert_eq!(*session.state(), HelperState::Active);
@@ -432,7 +432,7 @@ mod tests {
             )
         );
 
-        let mut silent = session("echo 'SWH1 READY 65534 0000000000080004'; sleep 30");
+        let mut silent = session("echo 'SWH2 READY 65534 0000000000080004'; sleep 30");
         silent.command(HelperCommand::Start);
         poll_until_settled(&mut silent);
         assert_eq!(*silent.state(), HelperState::Active);

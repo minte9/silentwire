@@ -15,6 +15,9 @@
 - `view.rs`: the Process cell hover text gets one block per listed process.
 - Tests (§6), README note, FR-005 status update.
 - Version 0.2.0 and rebuilt `.deb` for the Product Owner to reinstall (D63).
+- After the security review (D65): the process scan also records whether each
+  process shares SilentWire's mount namespace; the helper protocol carries it
+  (version `SWH2`); a matching path in another namespace is not verified.
 
 ### Out of scope
 
@@ -62,8 +65,9 @@ pub struct KnownProcess {
 }
 
 pub enum Recognition {
-    Verified { entry: &'static KnownProcess, deleted: bool },
-    NameOnly(&'static KnownProcess),                                 // exe unknown
+    Verified { entry: &'static KnownProcess, deleted: bool },        // same mount ns
+    NameOnly(&'static KnownProcess),                                 // exe or ns unknown
+    OtherNamespace(&'static KnownProcess),                           // D65
     UnexpectedPath { entry: &'static KnownProcess, path: Arc<str> }, // exe differs
 }
 

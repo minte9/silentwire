@@ -3,11 +3,13 @@
 //! A fixed, built-in list of common Ubuntu programs. A process is recognised by its
 //! name (`comm`); the description counts as verified only when its executable path
 //! matches one of the entry's expected paths too, because any program can choose its
-//! own name. The list is data in the program: no files, no network (D8).
+//! own name, and only when the process shares SilentWire's mount namespace, because
+//! in another namespace (a container, or one a user created) the same path can name
+//! a different file. The list is data in the program: no files, no network (D8).
 
 use std::sync::Arc;
 
-use crate::model::{Executable, Process};
+use crate::model::{Executable, MountNamespace, Process};
 use crate::text::quoted_path;
 
 /// A program in the built-in list.
@@ -25,15 +27,19 @@ pub struct KnownProcess {
 /// How a process matched the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recognition {
-    /// Name and executable path match.
+    /// Name and executable path match, in SilentWire's mount namespace.
     Verified {
         /// The matching entry.
         entry: &'static KnownProcess,
         /// The file was replaced or removed while the process runs.
         deleted: bool,
     },
-    /// The name matches, but the executable path is not readable.
+    /// The name matches, but the executable path or the mount namespace is not
+    /// readable.
     NameOnly(&'static KnownProcess),
+    /// Name and path match, but the process runs in another mount namespace, where
+    /// the path can name a different file.
+    OtherNamespace(&'static KnownProcess),
     /// The name matches, but the executable runs from somewhere else.
     UnexpectedPath {
         /// The entry whose name matched.
@@ -49,15 +55,19 @@ pub fn recognize(process: &Process) -> Option<Recognition> {
     Some(match &process.exe {
         Executable::Unknown => Recognition::NameOnly(entry),
         Executable::Path { path, deleted } => {
-            if entry.paths.iter().any(|p| path_matches(p, path)) {
-                Recognition::Verified {
-                    entry,
-                    deleted: *deleted,
-                }
-            } else {
+            if !entry.paths.iter().any(|p| path_matches(p, path)) {
                 Recognition::UnexpectedPath {
                     entry,
                     path: Arc::clone(path),
+                }
+            } else {
+                match process.mount_ns {
+                    MountNamespace::Same => Recognition::Verified {
+                        entry,
+                        deleted: *deleted,
+                    },
+                    MountNamespace::Other => Recognition::OtherNamespace(entry),
+                    MountNamespace::Unknown => Recognition::NameOnly(entry),
                 }
             }
         }
@@ -80,6 +90,10 @@ pub fn explanation(recognition: &Recognition) -> String {
         }
         Recognition::NameOnly(entry) => format!(
             "{} (identified by name only, not verified): {}",
+            entry.name, entry.description
+        ),
+        Recognition::OtherNamespace(entry) => format!(
+            "{} (runs in a separate container or namespace, not verified): {}",
             entry.name, entry.description
         ),
         Recognition::UnexpectedPath { entry, ref path } => {
@@ -339,6 +353,7 @@ mod tests {
         Process {
             pid: 1,
             name: name.into(),
+            mount_ns: MountNamespace::Same,
             exe,
         }
     }
@@ -418,6 +433,35 @@ mod tests {
         let p = process("sshd", at("/tmp/a` (expected `/usr/sbin/sshd", false));
         let text = explanation(&recognize(&p).unwrap());
         assert!(text.contains("/tmp/a\\u{60} (expected \\u{60}/usr/sbin/sshd`"));
+    }
+
+    #[test]
+    fn matching_path_in_another_namespace_is_not_verified() {
+        let p = Process {
+            mount_ns: MountNamespace::Other,
+            ..process("sshd", at("/usr/sbin/sshd", false))
+        };
+        let r = recognize(&p).unwrap();
+        assert_eq!(r, Recognition::OtherNamespace(entry("sshd")));
+        assert!(explanation(&r).starts_with(
+            "sshd (runs in a separate container or namespace, not verified): OpenSSH"
+        ));
+
+        let p = Process {
+            mount_ns: MountNamespace::Unknown,
+            ..process("sshd", at("/usr/sbin/sshd", false))
+        };
+        assert_eq!(recognize(&p), Some(Recognition::NameOnly(entry("sshd"))));
+
+        // A wrong path stays a warning in any namespace.
+        let p = Process {
+            mount_ns: MountNamespace::Other,
+            ..process("sshd", at("/tmp/x", false))
+        };
+        assert!(matches!(
+            recognize(&p),
+            Some(Recognition::UnexpectedPath { .. })
+        ));
     }
 
     #[test]

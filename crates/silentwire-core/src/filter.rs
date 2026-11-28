@@ -276,6 +276,7 @@ mod tests {
             processes: Processes::Observed(vec![Process {
                 pid: 9475,
                 name: "Chrome".into(),
+                mount_ns: crate::model::MountNamespace::Unknown,
                 exe: crate::model::Executable::Unknown,
             }]),
             findings: vec![],
@@ -433,6 +434,7 @@ mod tests {
         s.processes = Processes::Observed(vec![Process {
             pid: 5,
             name: "Ελληνικά".into(),
+            mount_ns: crate::model::MountNamespace::Unknown,
             exe: crate::model::Executable::Unknown,
         }]);
         let mut filter = Filter::default();
@@ -469,6 +471,7 @@ mod tests {
         s.processes = Processes::Observed(vec![Process {
             pid: 77,
             name: name.into(),
+            mount_ns: crate::model::MountNamespace::Unknown,
             exe: crate::model::Executable::Unknown,
         }]);
         FilterKey::from_socket(&s)

@@ -149,6 +149,7 @@ As an Ubuntu user, I want potentially suspicious network activity to be highligh
 ### Data Collected for Detection
 
 - For each observable process, the path of its executable (`/proc/<pid>/exe`), including whether the file was deleted. Like file descriptors, it is readable only for the current user's non-protected processes (unless Show all processes is active, FR-004); otherwise it is unknown and DET-001/DET-002 do not apply.
+- For each observable process, whether it shares SilentWire's mount namespace (`/proc/<pid>/ns/mnt`, same access rules), used by FR-005 (D65).
 
 ### Rules
 
@@ -219,7 +220,7 @@ As an Ubuntu user, I want to see which process owns every connection, including 
 
 **Priority:** Could have
 
-**Status:** Approved (2026-11-28, D62, D63; list paths and known limitations extended after the M8 reviews, D64)
+**Status:** Approved (2026-11-28, D62, D63; list paths and known limitations extended after the M8 reviews, D64; mount namespace check, D65)
 
 ### User Story
 
@@ -235,10 +236,15 @@ checking.
 - The hover text of the Process cell shows the description below the existing
   `PID <n>: <name>` line, for each listed process of the connection.
 - A description is shown as verified only when both the process name and the
-  executable path match the entry.
+  executable path match the entry and the process runs in SilentWire's own mount
+  namespace.
+- When name and path match but the process runs in another mount namespace (a
+  container, or a namespace created by a user), the description is shown marked
+  "runs in a separate container or namespace, not verified" (D65).
 - When the name matches but the executable path is unknown (another user's or a
   protected process without Show all processes, FR-004), the description is shown
-  marked "identified by name only, not verified".
+  marked "identified by name only, not verified" (also when the mount namespace
+  cannot be read).
 - When the name matches but the executable path differs, no description is shown;
   the hover text says instead that the program runs from an unexpected location,
   naming the actual and the expected path(s).

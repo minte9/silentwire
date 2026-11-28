@@ -462,6 +462,7 @@ mod tests {
                 .map(|&(pid, name)| Process {
                     pid,
                     name: name.into(),
+                    mount_ns: silentwire_core::MountNamespace::Unknown,
                     exe: silentwire_core::Executable::Unknown,
                 })
                 .collect(),
@@ -571,6 +572,7 @@ mod tests {
         Process {
             pid,
             name: name.into(),
+            mount_ns: silentwire_core::MountNamespace::Same,
             exe: match exe {
                 Some(path) => silentwire_core::Executable::Path {
                     path: path.into(),

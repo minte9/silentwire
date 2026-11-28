@@ -267,6 +267,7 @@ fn my_process() -> silentwire_core::Process {
     silentwire_core::Process {
         pid: std::process::id(),
         name: name.trim_end_matches('\n').to_string(),
+        mount_ns: silentwire_core::MountNamespace::Same,
         exe: exe_of(std::process::id()),
     }
 }
@@ -342,6 +343,7 @@ fn socket_shared_with_child_process_is_listed_once_with_both_processes() {
         silentwire_core::Process {
             pid: child_pid,
             name: "sleep".to_string(),
+            mount_ns: silentwire_core::MountNamespace::Same,
             exe: child_exe,
         },
     ];
@@ -350,6 +352,60 @@ fn socket_shared_with_child_process_is_listed_once_with_both_processes() {
         found[0].processes,
         silentwire_core::Processes::Observed(expected)
     );
+}
+
+/// FR-005: a process in another mount namespace (here an unprivileged user and mount
+/// namespace, as any user can create on Ubuntu 20.04) is reported as such.
+#[test]
+fn process_in_another_mount_namespace_is_marked_other() {
+    use std::os::fd::OwnedFd;
+    use std::process::{Command, Stdio};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let shared: OwnedFd = listener.try_clone().unwrap().into();
+    let Ok(child) = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--mount", "sleep", "30"])
+        .stdin(Stdio::from(shared))
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        eprintln!("skipping: unshare not available");
+        return;
+    };
+    let child = ChildGuard(child);
+    let child_pid = child.0.id();
+    let own_ns = std::fs::read_link("/proc/self/ns/mnt").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let comm = std::fs::read_to_string(format!("/proc/{child_pid}/comm")).unwrap_or_default();
+        let ns = std::fs::read_link(format!("/proc/{child_pid}/ns/mnt")).ok();
+        if comm.trim() == "sleep" && ns.is_some_and(|ns| ns != own_ns) {
+            break;
+        }
+        if Instant::now() > deadline {
+            eprintln!("skipping: unprivileged namespaces are not available here");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let snapshot = Collector::new().snapshot();
+    drop(child);
+
+    let found = find(&snapshot, Protocol::Tcp, addr, None);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let silentwire_core::Processes::Observed(processes) = &found[0].processes else {
+        panic!("processes expected: {found:?}");
+    };
+    let mine = processes
+        .iter()
+        .find(|p| p.pid == std::process::id())
+        .unwrap();
+    assert_eq!(mine.mount_ns, silentwire_core::MountNamespace::Same);
+    let theirs = processes.iter().find(|p| p.pid == child_pid);
+    let theirs = theirs.unwrap_or_else(|| panic!("child not attributed: {processes:?}"));
+    assert_eq!(theirs.mount_ns, silentwire_core::MountNamespace::Other);
 }
 
 #[test]
