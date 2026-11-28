@@ -233,6 +233,20 @@ started with the administrator password. Verified from `/proc` without privilege
 - Check 10: window `Uid` 1001, `CapPrm`/`CapEff` 0.
 - The installed wrapper is identical to `packaging/silentwire-helper-start.sh`.
 
+**Quick performance check (decision 4, one run of 600 s, helper active, window
+visible and untouched, load average 1.3–1.9 from other work):**
+
+| Process | CPU (one core) | Peak memory (VmHWM) |
+|---|---|---|
+| Window (`silentwire`) | 5.25% | 72.8 MB |
+| Helper (`silentwire-helper`) | 3.52% | 3.2 MB |
+| Together | 8.77% | – |
+
+NFR-003 (visible, ≤10%, D41): **pass**; the goal of ≤5% is not met while the helper
+is active. NFR-004 (≤150 MB per process): **pass**. Possible reduction if needed:
+skip the window's own process scan while the helper is active (both scan the same
+processes; architecture review suggestion, not done).
+
 ## 9. Decisions Requiring Approval
 
 1. Approve **ADR-0007** (amends ADR-0001 and ADR-0005) and **FR-004**.
