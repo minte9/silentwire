@@ -211,7 +211,10 @@ Product Owner:
   `docs/DEVELOPMENT.md` §5 (Product Owner request).
 
 After this test, the application was changed to refuse to start as root (D54); the
-package was rebuilt.
+package was rebuilt (SHA-256 `da768809…cd78`, commit `752bf92`). The Product Owner
+installed it and ran the full checklist of `docs/DEVELOPMENT.md` §5 (2026-11-28):
+"all fine" — including the root refusal, `dpkg --verify`, no Mesa user lookup, no
+network sockets, and removal without leftovers.
 
 ## 11. Decisions Requiring Approval
 
