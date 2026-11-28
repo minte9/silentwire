@@ -6,10 +6,15 @@
 
 mod app;
 mod frame_stats;
+mod privilege;
 mod view;
 mod worker;
 
 fn main() -> eframe::Result {
+    if privilege::running_as_root() {
+        eprintln!("{}", privilege::ROOT_MESSAGE);
+        std::process::exit(1);
+    }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("SilentWire")

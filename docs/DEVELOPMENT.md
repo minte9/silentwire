@@ -110,3 +110,43 @@ mains power, because the reference machine is a general-purpose laptop.
 
 Tools introduced here (`silentwire-probe --bench`, the two scripts) are implemented in
 the milestone that first needs them.
+
+## 5. Installation Test (Debian package)
+
+Run on the reference machine after every package build intended for use (M6). The
+`sudo` commands are run by the Product Owner (D53). Record the results in the
+milestone completion report.
+
+### 5.1 Build and review the package before installing
+
+```bash
+scripts/build-deb.sh                                       # checks, build, verification
+(cd target/deb && sha256sum -c silentwire_0.1.0_amd64.deb.sha256)   # expect: OK
+dpkg-deb -I target/deb/silentwire_0.1.0_amd64.deb         # control: no maintainer scripts
+dpkg-deb -c target/deb/silentwire_0.1.0_amd64.deb         # 7 files, all root/root
+```
+
+### 5.2 Install and use
+
+```bash
+sudo apt install ./target/deb/silentwire_0.1.0_amd64.deb
+```
+
+| # | Check | Command or action | Expected |
+|---|---|---|---|
+| 1 | Menu entry | Activities → type "SilentWire" | Icon shown; the window opens |
+| 2 | Runs as the user | `ps -o user=,cmd= -C silentwire` | The user's name, not `root` |
+| 3 | Refuses root | `sudo silentwire` | Exits with the message "SilentWire does not run as root…"; no window |
+| 4 | Installed files intact | `dpkg --verify silentwire` | No output |
+| 5 | No Mesa user lookup (D40) | `env -u XDG_CACHE_HOME strace -f -e trace=connect silentwire 2>&1 \| grep -c nscd` (close the window after a few seconds) | `0` |
+| 6 | No network sockets | `ss -tunap \| grep silentwire` while it runs | No output |
+
+### 5.3 Remove
+
+```bash
+sudo apt remove silentwire
+dpkg -l silentwire          # expect: "rc" or "un" state, or "no packages found"
+ls /usr/lib/silentwire /usr/bin/silentwire   # expect: No such file or directory
+```
+
+Reinstall with the command from 5.2 to keep using it.

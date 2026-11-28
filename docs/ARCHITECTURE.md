@@ -143,6 +143,8 @@ reused across snapshots so the username cache persists.
   visible rows (`VisibleRows`), the "N of M connections shown" text, plus the
   monitoring-problem messages (start failure, collector stopped, no data or no
   update for more than 6 seconds). Unit-tested without a window.
+- **Privilege check** (`privilege.rs`): at start, the application reads its effective
+  UID from `/proc/self/status` and exits with an explanation if it is 0 (root), D54.
 - **App** (`app.rs`): draws the filter bar, a virtualised table of the visible rows
   (cost scales with visible rows; "No connections match the filters." when filters
   hide everything) and a status line, and never performs I/O. It repaints when new data arrives, on user

@@ -166,8 +166,8 @@ later (glibc 2.30 symbols at most).
   `apt remove` does not delete (no SilentWire data).
 - Only the installed `silentwire` command and the menu entry avoid Mesa's user lookup
   (D40); starting `/usr/lib/silentwire/silentwire` directly does not.
-- Nothing prevents a user from starting the application as root (`sudo silentwire`),
-  which the product's least-privilege rules advise against (decision pending).
+- The root refusal (D54) checks the effective UID at start; it does not prevent other
+  ways of granting privileges (e.g. capabilities set by an administrator).
 
 ## 10. Implementation Notes
 
@@ -198,6 +198,20 @@ later (glibc 2.30 symbols at most).
   allow-list and SHA-256 printed; changelog version checked against Cargo; the
   licence generator has a self-test and runs in `scripts/check.sh` step 7.
 - `scripts/check.sh` gained step 7 (packaging files).
+
+### Product Owner installation test (2026-11-28)
+
+Package `f75755cd…038e` (commit `f32f914`), installed with `sudo apt install` by the
+Product Owner:
+
+- Installation: succeeded.
+- Start from the GNOME application menu: works (icon and window).
+- Runs as the Product Owner's user, not root: confirmed.
+- Not reported: `dpkg --verify`, removal check. The full checklist is now in
+  `docs/DEVELOPMENT.md` §5 (Product Owner request).
+
+After this test, the application was changed to refuse to start as root (D54); the
+package was rebuilt.
 
 ## 11. Decisions Requiring Approval
 

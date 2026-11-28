@@ -29,7 +29,11 @@ Start **SilentWire** from the application menu (or run `silentwire`). It runs as
 user; installing only copies files (no install scripts, no services, no special
 permissions). Remove it with `sudo apt remove silentwire`. SilentWire itself stores
 no data; the system graphics driver may keep a shader cache in `~/.cache`. Licence
-texts are in `/usr/share/doc/silentwire/`.
+texts are in `/usr/share/doc/silentwire/`. SilentWire refuses to start as root
+(`sudo silentwire`); it is designed to run as your normal user.
+
+The full installation checklist (verification, use, removal) is in
+`docs/DEVELOPMENT.md` §5.
 
 ## Running the Desktop Application (development)
 
