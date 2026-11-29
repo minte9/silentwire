@@ -18,11 +18,11 @@ Building needs the development setup described under "Building and Checking" bel
 `desktop-file-utils`).
 
 ```bash
-scripts/build-deb.sh               # builds and verifies target/deb/silentwire_0.2.0_amd64.deb
-dpkg-deb -I target/deb/silentwire_0.2.0_amd64.deb      # review before installing:
-dpkg-deb -c target/deb/silentwire_0.2.0_amd64.deb      # package info and file list
-(cd target/deb && sha256sum -c silentwire_0.2.0_amd64.deb.sha256)  # unchanged since build
-sudo apt install ./target/deb/silentwire_0.2.0_amd64.deb
+scripts/build-deb.sh               # builds and verifies target/deb/silentwire_0.3.0_amd64.deb
+dpkg-deb -I target/deb/silentwire_0.3.0_amd64.deb      # review before installing:
+dpkg-deb -c target/deb/silentwire_0.3.0_amd64.deb      # package info and file list
+(cd target/deb && sha256sum -c silentwire_0.3.0_amd64.deb.sha256)  # unchanged since build
+sudo apt install ./target/deb/silentwire_0.3.0_amd64.deb
 ```
 
 Start **SilentWire** from the application menu (or run `silentwire`). It runs as your
@@ -54,7 +54,12 @@ cargo run --release -p silentwire          # opens the SilentWire window
 It runs as your normal user and refreshes every 2 seconds. The filter bar narrows the
 list by protocol, IP version, state and loopback, and the search field finds process
 names, PIDs, users, UIDs, addresses and ports. The FLAG column marks connections
-flagged for review (hover for the explanation); "Flagged only" shows just those. Connections of other users'
+flagged for review (hover for the explanation); "Flagged only" shows just those.
+Rules DET-001 to DET-009 (see `docs/REQUIREMENTS.md`, FR-003) cover programs in
+temporary or hidden home directories, deleted program files, listeners on all
+interfaces, uncommon public ports, many remote addresses, network connections used as
+a program's standard input or output (remote shells), shells and netcat with network
+connections, and familiar program names at unexpected locations. Connections of other users'
 and protected processes show the process as "unknown" (hover for an explanation).
 Hovering over a process also explains common Ubuntu programs (for example
 `avahi-daemon`, `systemd-resolved`, `NetworkManager`). The explanation counts as verified

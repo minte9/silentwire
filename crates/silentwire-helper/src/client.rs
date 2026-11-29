@@ -311,7 +311,7 @@ mod tests {
         }
     }
 
-    const READY: &str = "echo 'SWH2 READY 65534 0000000000080004'";
+    const READY: &str = "echo 'SWH3 READY 65534 0000000000080004'";
 
     #[test]
     fn pkexec_exit_codes_before_ready_mean_cancelled_or_not_authorized() {
@@ -331,14 +331,14 @@ mod tests {
 
     #[test]
     fn identity_is_verified() {
-        let root = "echo 'SWH2 READY 0 0000000000080004'; sleep 5";
+        let root = "echo 'SWH3 READY 0 0000000000080004'; sleep 5";
         assert_eq!(wait_ready(&mut fake(root)), Err(HelperError::RunsAsRoot));
-        let extra = "echo 'SWH2 READY 65534 0000000000280004'; sleep 5";
+        let extra = "echo 'SWH3 READY 65534 0000000000280004'; sleep 5";
         assert_eq!(
             wait_ready(&mut fake(extra)),
             Err(HelperError::UnexpectedCapabilities(0x280004))
         );
-        let fewer = "echo 'SWH2 READY 1001 0000000000000000'; sleep 5";
+        let fewer = "echo 'SWH3 READY 1001 0000000000000000'; sleep 5";
         assert!(matches!(wait_ready(&mut fake(fewer)), Ok(Some(_))));
         let garbage = "echo 'hello'; sleep 5";
         assert!(matches!(
@@ -351,7 +351,7 @@ mod tests {
     fn request_reads_one_frame_per_request() {
         let script = format!(
             "{READY}; while read r; do n=$((n+1)); \
-             printf 'SWH2 BEGIN %s 1 1 0 0 -\\nP 5 7 N61 U U\\nSWH2 END %s 1\\n' $n $n; done"
+             printf 'SWH3 BEGIN %s 1 1 0 0 -\\nP 5 7 N61 U U 0\\nSWH3 END %s 1\\n' $n $n; done"
         );
         let mut helper = fake(&script);
         assert!(matches!(wait_ready(&mut helper), Ok(Some(_))));

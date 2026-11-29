@@ -128,7 +128,7 @@ As an Ubuntu user, I want to filter the connection list so that I can focus on t
 
 **Priority:** Must have
 
-**Status:** Approved (2026-11-27, with executable path collection and changes 2–7, D48; DET-004 limited to outgoing connections and known limitations added after M5, D50–D51)
+**Status:** Approved (2026-11-27, with executable path collection and changes 2–7, D48; DET-004 limited to outgoing connections and known limitations added after M5, D50–D51). DET-006 to DET-009 added 2026-11-29, D69.
 
 ### User Story
 
@@ -148,8 +148,9 @@ As an Ubuntu user, I want potentially suspicious network activity to be highligh
 
 ### Data Collected for Detection
 
-- For each observable process, the path of its executable (`/proc/<pid>/exe`), including whether the file was deleted. Like file descriptors, it is readable only for the current user's non-protected processes (unless Show all processes is active, FR-004); otherwise it is unknown and DET-001/DET-002 do not apply.
+- For each observable process, the path of its executable (`/proc/<pid>/exe`), including whether the file was deleted. Like file descriptors, it is readable only for the current user's non-protected processes (unless Show all processes is active, FR-004); otherwise it is unknown and DET-001, DET-002, DET-008 and DET-009 do not apply.
 - For each observable process, the identity (device and inode) of its running executable file (`stat` of `/proc/<pid>/exe`, same access rules), used by FR-005 (D66).
+- For each socket held by an observable process, whether it is that process's descriptor 0, 1 or 2 (DET-006). Taken from the descriptor numbers the process scan already lists; no additional reads.
 
 ### Rules
 
@@ -160,6 +161,10 @@ As an Ubuntu user, I want potentially suspicious network activity to be highligh
 | DET-003 | Info | A TCP socket listens on all interfaces (`0.0.0.0` or `::`), making it reachable from other machines on the network, subject to firewall rules. | That listening socket | "A program listens on port 8080 on all network interfaces." |
 | DET-004 | Info | An established **outgoing** connection to a **public** remote address uses a remote port that is not in the common-ports list. A TCP connection whose local port is a listening port of this machine (same address or all interfaces) is incoming and is not checked. Not public: loopback, private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), link-local (`169.254.0.0/16`, `fe80::/10`), shared (`100.64.0.0/10`), multicast, unspecified; IPv4-mapped addresses are judged as IPv4. | That connection | "Process `x` is connected to 203.0.113.5 on port 4444, which is not a commonly used service port." |
 | DET-005 | Warning | A single process has established connections to more than 50 distinct remote IP addresses in one snapshot. | That process's established connections | "Process `x` (PID 1234) is connected to 74 different remote addresses." |
+| DET-006 | Warning | A process has a network connection (TCP established, or UDP with a remote address) as its standard input, output or error (descriptor 0, 1 or 2). This is how reverse and bind shells work: the program reads commands from and writes results to the network. Local (UNIX) sockets do not count. | That connection | "Process `bash` (PID 4242) uses its network connection to 203.0.113.5:4444 as standard input and output. This is how remote shells work: commands are read from the network." |
+| DET-007 | Warning | A shell or network relay tool has an established TCP connection to a non-loopback address, or a TCP socket listening on a non-loopback address. Matches if the process name or the file name of its executable is one of: `bash`, `sh`, `dash`, `zsh`, `ksh`, `mksh`, `fish`, `csh`, `tcsh`, `nc`, `netcat`, `nc.openbsd`, `nc.traditional`, `ncat`, `socat`. | That socket | "Process `nc` (PID 5150) listens on port 4444 on 0.0.0.0. Shells and relay tools such as netcat are rarely network programs; attackers use them for remote access." |
+| DET-008 | Info | The process executable is inside a hidden directory (a path component starting with `.`) under a home directory (`/home/<user>/…` or `/root/…`), e.g. `~/.cache/x`. | All sockets of that process | "Process `x` (PID 1234) runs from `/home/ana/.cache/x`, a hidden directory in a home folder. Developer tools install there, but so does dropped code." |
+| DET-009 | Warning | A process has the name of a known program (FR-005 list) but its executable path is none of that program's expected paths (the FR-005 "unexpected location" case, now also a finding). | All sockets of that process | "Process `sshd` (PID 4242) runs from `/tmp/x`, but `sshd` is expected at `/usr/sbin/sshd`. A familiar name on another file can be a disguise." |
 
 Common-ports list (DET-004): 22, 53, 80, 443, 853, 993, 995, 465, 587, 123, 5353.
 
@@ -168,16 +173,22 @@ Common-ports list (DET-004): 22, 53, 80, 443, 853, 993, 995, 465, 587, 123, 5353
 - **Unknown process with an external connection:** without elevated privileges this would flag most system services, producing noise.
 - **Known-bad IP or domain lists:** require external data (excluded by D8).
 - **UDP sockets bound to all interfaces:** normal for services such as mDNS; excluded from DET-003 to avoid noise.
+- **Interpreters (`python3`, `perl`, `node`, `ruby`) with network connections:** normal for package tools (`unattended-upgrade` and `pip` are Python) and editors (VS Code extensions run on `node`). Interpreter-based remote shells are still caught by DET-006 when they redirect their standard streams.
 
 ### Known Limitations
 
 - The rules are simple heuristics. A connection without a flag is not necessarily safe, and software designed to avoid detection can do so (for example by running through an interpreter or the dynamic loader, from another user-writable directory, splitting connections across processes, or relaying through a local proxy).
-- DET-001, DET-002 and DET-005 only see observable processes (the current user's non-protected processes, unless Show all processes is active, FR-004).
+- The process-based rules (DET-001, DET-002, DET-005 to DET-009) only see observable processes (the current user's non-protected processes, unless Show all processes is active, FR-004).
 - DET-002 cannot distinguish a deleted file from a file whose name ends in " (deleted)", and it also fires for long-running programs whose file was replaced by a package upgrade.
 - DET-003 does not know firewall rules; a flagged listener may still be blocked.
 - DET-005 also counts connections accepted by a local server (incoming).
 - The port list (DET-004) and the threshold (DET-005) are fixed.
 - Findings are not stored; a short-lived connection's flag disappears with it.
+- DET-006 only sees the process that holds the socket on a standard stream. A remote shell relayed through pipes or a named pipe (e.g. `mkfifo f; sh -i <f | nc host port >f`) puts the socket on `nc`'s other descriptors, so DET-006 does not fire; DET-007 catches it only if the relay keeps a listed name and the remote address is not loopback.
+- DET-006 also fires for legitimate inetd-style services that receive a connection on their standard input (e.g. `xinetd`, systemd units with `StandardInput=socket` and `Accept=yes`); these are rare on a desktop.
+- DET-007 matches by name: a renamed copy of a shell is not caught (unless DET-001/DET-008 apply), and developers' own use of `nc` or `socat` is flagged. A shell that inherited a socket from its parent is also flagged.
+- DET-008 fires for software that legitimately installs under hidden home directories, e.g. `~/.cargo`, `~/.rustup`, `~/.nvm`, `~/.local/bin`, Steam and JetBrains tools. It does not know non-standard home directories outside `/home` and `/root`, and a hidden executable file in a visible directory (e.g. `~/.x`) is not flagged; only hidden directories count.
+- DET-009 fires for legitimate alternative installations of a listed program (e.g. Firefox unpacked from a tarball into the home directory or a Flatpak build). Snap Docker and Thunderbird's `Socket Process` were added to the FR-005 list for this reason (D71). It compares path text only: a different file mounted at the expected path in another mount namespace is not flagged (the FR-005 hover shows it as a different file).
 
 ---
 
@@ -195,7 +206,7 @@ As an Ubuntu user, I want to see which process owns every connection, including 
 
 - The window offers an action to show all processes. Nothing changes until the user chooses it.
 - Choosing it asks for an administrator password through the system's standard prompt (polkit). Cancelling or failing leaves the window unchanged and says so.
-- While active, process information (name, PID, executable path) is shown for connections of all users that the system can attribute, and detection rules DET-001, DET-002 and DET-005 apply to them.
+- While active, process information (name, PID, executable path) is shown for connections of all users that the system can attribute, and the process-based detection rules (DET-001, DET-002, DET-005 to DET-009, wording updated after M9, D70) apply to them.
 - The window shows clearly that administrator access is active, and the user can stop it at any time; closing the window stops it too.
 - The graphical application itself never runs with elevated privileges; only a separate helper does, with the minimum rights needed, and only while active.
 - The helper sends no data anywhere, writes no files and does not modify the system.
@@ -260,7 +271,7 @@ checking.
 ### Out of Scope
 
 - A detection rule for name/path mismatches (would change FR-003; may be proposed
-  separately, D62).
+  separately, D62). Added as FR-003 DET-009 (D69).
 - Descriptions for ports or remote addresses without a known process.
 - User-defined descriptions or online lookups (D8).
 - Programs run by an interpreter (Python, Java, shell scripts): their executable is

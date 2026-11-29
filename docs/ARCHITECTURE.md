@@ -76,7 +76,10 @@ reused across snapshots so the username cache persists.
 
 ### 2.3 Process resolver (`silentwire-core::process`)
 
-- Scans `/proc/<pid>/fd/` for `socket:[<inode>]` links to map inodes to PIDs.
+- Scans `/proc/<pid>/fd/` for `socket:[<inode>]` links to map inodes to PIDs. The
+  descriptor numbers come with the listing, so each (socket, process) pair also
+  records whether the socket is the process's descriptor 0, 1 or 2 (`StdStreams`,
+  DET-006, M9) without further reads.
 - Reads `/proc/<pid>/comm` for the process name and `/proc/<pid>/exe` for the
   executable path (DET-001/DET-002).
 - A socket can be held by zero, one or several processes; the socket record carries
@@ -127,7 +130,13 @@ reused across snapshots so the username cache persists.
   DET-002 executable deleted; DET-003 TCP listener on all interfaces; DET-004
   established connection to a public address (`is_public`) on a port outside the
   fixed common-ports list; DET-005 a process connected to more than 50 distinct
-  remote addresses. Process-based rules use observed processes only.
+  remote addresses. Added in M9 (D69): DET-006 a TCP/UDP connection on a standard
+  stream of its process (remote shells); DET-007 a shell or relay tool (by name or
+  executable file name) with a non-loopback TCP connection or listener; DET-008
+  executable inside a hidden directory under `/home/<user>/` or `/root/`; DET-009 a
+  known program's name (FR-005) at none of its expected paths, using
+  `known::unexpected_location` (path comparison only, no `stat`). Process-based rules
+  use observed processes only.
 - The executable path comes from `/proc/<pid>/exe` (readlink, read between the two
   start-time reads); an unreadable link leaves it `Unknown`.
 - Detection never blocks or modifies anything. The window shows findings as
@@ -147,7 +156,9 @@ reused across snapshots so the username cache persists.
   once per snapshot; nothing else is read.
   `explanation` turns the result into display-ready text; the only untrusted value,
   the actual path, is escaped and shortened like detection paths.
-- Informational only: no finding, no effect on filters or detection (D62). The view
+- The hover descriptions themselves create no finding (D62). Since M9 the same list
+  also drives DET-009 (a listed name at none of its expected paths, D69), through
+  `known::unexpected_location`, which `recognize` shares. The view
   appends the distinct explanations to the process cell's hover text, once per
   snapshot on the collector thread: unexpected locations, then different or replaced
   files (taken from all processes of the socket), then descriptions of the listed
@@ -212,9 +223,10 @@ reused across snapshots so the username cache persists.
   action `org.silentwire.show-all-processes`). The wrapper runs `setpriv` to become
   `nobody` with only `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE`, an otherwise empty
   bounding set, no supplementary groups and `no_new_privs`, then the helper.
-- **Protocol** (`silentwire_core::helper_protocol`, version `SWH2` since M8, D66):
-  text lines; names, paths and failure texts hex-encoded; each process entry carries
-  its executable file's identity (device and inode, or unknown); a start message with the helper's UID and capability
+- **Protocol** (`silentwire_core::helper_protocol`, version `SWH3` since M9, D69;
+  `SWH2` in M8, D66): text lines; names, paths and failure texts hex-encoded; each
+  process entry carries its executable file's identity (device and inode, or unknown)
+  and the standard streams holding the socket (one digit, DET-006); a start message with the helper's UID and capability
   mask; sequence-numbered responses; limits on line length (32 KiB), entries
   (200,000) and response size (32 MiB). The helper writes line by line and stays
   within the limits itself, reporting a cut in the failure text (shown as a warning)
@@ -235,8 +247,9 @@ reused across snapshots so the username cache persists.
   process of another user); before the start message it also kills pkexec, which
   closes a pending password dialog. The process is always reaped.
 - **Merge:** `Collector::snapshot_with` adds the helper's processes to each socket
-  (union by PID, the user's own observation wins) **before** detection, so DET-001,
-  DET-002 and DET-005 cover all users' processes. `Snapshot::system_scan` carries
+  (union by PID, the user's own observation wins) **before** detection, so the
+  process-based rules (DET-001, DET-002, DET-005 to DET-009) cover all users'
+  processes. `Snapshot::system_scan` carries
   the helper's statistics for the status line.
 - **UI:** "Show all processes…" button; "Waiting for administrator
   authentication…" with Cancel; "Administrator access active" with Stop; messages

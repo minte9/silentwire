@@ -126,12 +126,12 @@ and `/usr/x` forms are listed.
 | `geoclue` | `/usr/libexec/geoclue`, `/usr/lib/geoclue-2.0/geoclue` | Location service for applications; may contact an online Wi-Fi location service. |
 | `goa-daemon` | `/usr/libexec/goa-daemon`, `/usr/lib/gnome-online-accounts/goa-daemon` | GNOME Online Accounts: keeps signed-in accounts (Google, Microsoft, Nextcloud…) connected. |
 | `gnome-shell` | `/usr/bin/gnome-shell` | The desktop itself. Network use comes from extensions, weather and similar features. |
-| `dockerd` | `/usr/bin/dockerd` | Docker engine: runs containers and downloads images from registries. |
-| `docker-proxy` | `/usr/bin/docker-proxy`, `/usr/libexec/docker/docker-proxy` | Forwards a published container port; one listener per published port. |
-| `containerd` | `/usr/bin/containerd` | Container runtime used by Docker. |
+| `dockerd` | `/usr/bin/dockerd`, `/snap/docker/*/bin/dockerd` (added in M9, D71) | Docker engine: runs containers and downloads images from registries. |
+| `docker-proxy` | `/usr/bin/docker-proxy`, `/usr/libexec/docker/docker-proxy`, `/snap/docker/*/bin/docker-proxy` (added in M9, D71) | Forwards a published container port; one listener per published port. |
+| `containerd` | `/usr/bin/containerd`, `/snap/docker/*/bin/containerd` (added in M9, D71) | Container runtime used by Docker. |
 | `chrome` | `/opt/google/chrome/chrome`, `/opt/google/chrome-beta/chrome`, `/opt/google/chrome-unstable/chrome` (added after review, D64), `/snap/chromium/*/usr/lib/chromium-browser/chrome` | Google Chrome or Chromium web browser. Many HTTPS connections (TCP 443, and UDP 443 for QUIC); UDP 5353 for finding cast devices. |
 | `firefox` | `/usr/lib/firefox/firefox`, `/snap/firefox/*/usr/lib/firefox/firefox` | Firefox web browser. Many HTTPS connections (TCP 443, and UDP 443 for HTTP/3). |
-| `Socket Process` | same as `firefox` | Firefox's network process: Firefox makes its web connections from here. |
+| `Socket Process` | same as `firefox`, plus the `thunderbird` paths (added in M9, D71) | Network process of Firefox or Thunderbird: the browser or mail client makes its web connections from here. |
 | `thunderbird` | `/usr/lib/thunderbird/thunderbird`, `/snap/thunderbird/*/usr/lib/thunderbird/thunderbird` | Thunderbird mail client: mail servers (IMAP 993, SMTP 465/587) and HTTPS. |
 | `code` | `/usr/share/code/code`, `/snap/code/*/usr/share/code/code` | Visual Studio Code editor; connects for extensions, updates and telemetry; extensions may open local ports. |
 

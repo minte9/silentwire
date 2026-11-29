@@ -490,6 +490,7 @@ mod tests {
                 .map(|&(pid, name)| Process {
                     pid,
                     name: name.into(),
+                    std_streams: Default::default(),
                     exe_file: None,
                     exe: silentwire_core::Executable::Unknown,
                 })
@@ -607,6 +608,7 @@ mod tests {
         Process {
             pid,
             name: name.into(),
+            std_streams: Default::default(),
             exe_file: Some(FILE),
             exe: match exe {
                 Some(path) => silentwire_core::Executable::Path {

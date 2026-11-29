@@ -101,16 +101,17 @@ impl Default for FileIds {
 /// Recognises `process`, or `None` if its name is not in the list. Only a path that
 /// matches an expected pattern is looked up in `files`.
 pub fn recognize(process: &Process, files: &mut FileIds) -> Option<Recognition> {
-    let entry = KNOWN_PROCESSES.iter().find(|k| k.name == process.name)?;
-    let Executable::Path { path, deleted } = &process.exe else {
-        return Some(Recognition::NameOnly(entry));
-    };
-    if !entry.paths.iter().any(|p| path_matches(p, path)) {
+    // Shared with DET-009, so the hover text and the finding always agree.
+    if let Some((entry, path)) = unexpected_location(process) {
         return Some(Recognition::UnexpectedPath {
             entry,
             path: Arc::clone(path),
         });
     }
+    let entry = entry_for(process)?;
+    let Executable::Path { path, deleted } = &process.exe else {
+        return Some(Recognition::NameOnly(entry));
+    };
     let running = process.exe_file;
     if *deleted {
         // A program updated in place stays on the same file system; one deleted on
@@ -133,6 +134,29 @@ pub fn recognize(process: &Process, files: &mut FileIds) -> Option<Recognition> 
         Some(_) => Recognition::DifferentFile(entry),
         None => Recognition::NotComparable(entry),
     })
+}
+
+/// The listed program whose name `process` has, with the process's executable path,
+/// if that path is none of the program's expected paths (DET-009, the
+/// [`Recognition::UnexpectedPath`] case). Compares paths only, without `stat`.
+pub fn unexpected_location(process: &Process) -> Option<(&'static KnownProcess, &Arc<str>)> {
+    let entry = entry_for(process)?;
+    let Executable::Path { path, .. } = &process.exe else {
+        return None;
+    };
+    (!entry.paths.iter().any(|p| path_matches(p, path))).then_some((entry, path))
+}
+
+/// The list entry for the process name (exact, case-sensitive).
+fn entry_for(process: &Process) -> Option<&'static KnownProcess> {
+    KNOWN_PROCESSES.iter().find(|k| k.name == process.name)
+}
+
+/// The expected paths of `entry` for display: "`/a` or `/b`" (constants, no escaping
+/// needed).
+pub fn expected_paths(entry: &KnownProcess) -> String {
+    let quoted: Vec<String> = entry.paths.iter().map(|p| format!("`{p}`")).collect();
+    quoted.join(" or ")
 }
 
 /// `true` if `path` matches an expected path of any known program. The process scan
@@ -168,13 +192,12 @@ pub fn explanation(recognition: &Recognition) -> String {
              system, for example inside a container",
         ),
         Recognition::UnexpectedPath { entry, ref path } => {
-            let expected: Vec<String> = entry.paths.iter().map(|p| format!("`{p}`")).collect();
             format!(
                 "{}: unexpected location {} (expected {}). This can be a separate \
                  installation or a program using a familiar name.",
                 entry.name,
                 quoted_path(path),
-                expected.join(" or ")
+                expected_paths(entry)
             )
         }
     }
@@ -362,18 +385,22 @@ pub const KNOWN_PROCESSES: &[KnownProcess] = &[
     },
     KnownProcess {
         name: "dockerd",
-        paths: &["/usr/bin/dockerd"],
+        paths: &["/usr/bin/dockerd", "/snap/docker/*/bin/dockerd"],
         description: "Docker engine: runs containers and downloads images from registries.",
     },
     KnownProcess {
         name: "docker-proxy",
-        paths: &["/usr/bin/docker-proxy", "/usr/libexec/docker/docker-proxy"],
+        paths: &[
+            "/usr/bin/docker-proxy",
+            "/usr/libexec/docker/docker-proxy",
+            "/snap/docker/*/bin/docker-proxy",
+        ],
         description: "Forwards a published container port; one listener per published \
             port.",
     },
     KnownProcess {
         name: "containerd",
-        paths: &["/usr/bin/containerd"],
+        paths: &["/usr/bin/containerd", "/snap/docker/*/bin/containerd"],
         description: "Container runtime used by Docker.",
     },
     KnownProcess {
@@ -395,9 +422,14 @@ pub const KNOWN_PROCESSES: &[KnownProcess] = &[
     },
     KnownProcess {
         name: "Socket Process",
-        paths: FIREFOX,
-        description: "Firefox's network process: Firefox makes its web connections from \
-            here.",
+        paths: &[
+            "/usr/lib/firefox/firefox",
+            "/snap/firefox/*/usr/lib/firefox/firefox",
+            "/usr/lib/thunderbird/thunderbird",
+            "/snap/thunderbird/*/usr/lib/thunderbird/thunderbird",
+        ],
+        description: "Network process of Firefox or Thunderbird: the browser or mail \
+            client makes its web connections from here.",
     },
     KnownProcess {
         name: "thunderbird",
@@ -436,6 +468,7 @@ mod tests {
         Process {
             pid: 1,
             name: name.into(),
+            std_streams: Default::default(),
             exe_file: Some(ID),
             exe,
         }

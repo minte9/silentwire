@@ -97,7 +97,7 @@ fn closing_input_ends_the_real_helper_promptly() {
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut first)
         .unwrap();
-    assert!(first.starts_with("SWH2 READY "));
+    assert!(first.starts_with("SWH3 READY "));
     drop(child.stdin.take());
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

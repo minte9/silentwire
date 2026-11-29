@@ -276,6 +276,7 @@ mod tests {
             processes: Processes::Observed(vec![Process {
                 pid: 9475,
                 name: "Chrome".into(),
+                std_streams: Default::default(),
                 exe_file: None,
                 exe: crate::model::Executable::Unknown,
             }]),
@@ -434,6 +435,7 @@ mod tests {
         s.processes = Processes::Observed(vec![Process {
             pid: 5,
             name: "Ελληνικά".into(),
+            std_streams: Default::default(),
             exe_file: None,
             exe: crate::model::Executable::Unknown,
         }]);
@@ -471,6 +473,7 @@ mod tests {
         s.processes = Processes::Observed(vec![Process {
             pid: 77,
             name: name.into(),
+            std_streams: Default::default(),
             exe_file: None,
             exe: crate::model::Executable::Unknown,
         }]);

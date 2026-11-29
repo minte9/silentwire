@@ -4,17 +4,19 @@
 //! executable paths, failure texts) are hex-encoded, so no byte sequence can break
 //! the framing.
 //!
-//! - Helper → window, once at start: `SWH2 READY <uid> <capeff>` (effective UID and
+//! - Helper → window, once at start: `SWH3 READY <uid> <capeff>` (effective UID and
 //!   effective capability mask in hex, from `/proc/self/status`).
 //! - Window → helper, once per refresh: `S`.
 //! - Helper → window, per request:
-//!   - `SWH2 BEGIN <seq> <processes> <readable> <inaccessible> <vanished> <failure>`,
+//!   - `SWH3 BEGIN <seq> <processes> <readable> <inaccessible> <vanished> <failure>`,
 //!     where `<failure>` is `-` or `F<hex>`;
-//!   - per process holding a network socket: `P <inode> <pid> N<hex name> <exe> <file>`,
-//!     where `<exe>` is `U` (unknown), `F<hex path>` or `D<hex path>` (deleted), and
-//!     `<file>` is the executable file's identity, `I<dev>:<ino>` in decimal, or `U`
-//!     (unknown);
-//!   - `SWH2 END <seq> <number of P lines>`.
+//!   - per process holding a network socket:
+//!     `P <inode> <pid> N<hex name> <exe> <file> <std>`, where `<exe>` is `U`
+//!     (unknown), `F<hex path>` or `D<hex path>` (deleted), `<file>` is the executable
+//!     file's identity, `I<dev>:<ino>` in decimal, or `U` (unknown), and `<std>` is one
+//!     digit `0`–`7`: the standard streams holding the socket (bit 0 stdin, 1 stdout,
+//!     2 stderr; DET-006);
+//!   - `SWH3 END <seq> <number of P lines>`.
 //!
 //! The window treats everything it receives as untrusted: [`FrameDecoder`] enforces
 //! the line, entry and byte limits below and rejects anything malformed. Error
@@ -23,10 +25,10 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::model::{Executable, FileId, Process, ProcessScan, SystemProcesses};
+use crate::model::{Executable, FileId, Process, ProcessScan, StdStreams, SystemProcesses};
 
 /// Protocol name and version, the first word of every helper control line.
-pub const VERSION: &str = "SWH2";
+pub const VERSION: &str = "SWH3";
 /// The only request the helper accepts.
 pub const REQUEST: &[u8] = b"S\n";
 /// Longest line accepted from the helper, without the newline.
@@ -198,7 +200,11 @@ fn entry_line(inode: u64, process: &Process) -> String {
         Some(FileId { dev, ino }) => format!("I{dev}:{ino}"),
         None => "U".to_string(),
     };
-    format!("P {inode} {} N{name} {exe} {file}\n", process.pid)
+    format!(
+        "P {inode} {} N{name} {exe} {file} {}\n",
+        process.pid,
+        process.std_streams.bits()
+    )
 }
 
 /// Decodes one response line by line, enforcing the limits.
@@ -305,8 +311,8 @@ impl FrameDecoder {
         if self.entries > MAX_ENTRIES {
             return Err(ProtocolError("too many processes in response"));
         }
-        let fields = fields(line, 6)?;
-        let [_, inode, pid, name, exe, file] = fields.as_slice() else {
+        let fields = fields(line, 7)?;
+        let [_, inode, pid, name, exe, file, std] = fields.as_slice() else {
             return Err(ProtocolError("malformed process line"));
         };
         let inode: u64 = decimal(inode)?;
@@ -346,6 +352,11 @@ impl FrameDecoder {
             }
             _ => return Err(ProtocolError("malformed file identity")),
         };
+        let std_streams = match *std {
+            [digit @ b'0'..=b'7'] => StdStreams::from_bits(digit - b'0'),
+            _ => None,
+        }
+        .ok_or(ProtocolError("malformed standard streams"))?;
         self.system
             .by_inode
             .entry(inode)
@@ -355,6 +366,7 @@ impl FrameDecoder {
                 name: String::from_utf8_lossy(&name).into_owned(),
                 exe,
                 exe_file,
+                std_streams,
             });
         Ok(())
     }
@@ -456,6 +468,7 @@ mod tests {
         Process {
             pid,
             name: name.into(),
+            std_streams: Default::default(),
             exe,
             exe_file: Some(FileId {
                 dev: 2049,
@@ -483,6 +496,11 @@ mod tests {
                 },
                 Process {
                     exe_file: None,
+                    std_streams: StdStreams {
+                        stdin: true,
+                        stdout: false,
+                        stderr: true,
+                    },
                     ..process(11, "x", Executable::Unknown)
                 },
             ],
@@ -536,6 +554,26 @@ mod tests {
     }
 
     #[test]
+    fn every_standard_stream_combination_round_trips() {
+        for bits in 0..=7u8 {
+            let streams = StdStreams::from_bits(bits).unwrap();
+            assert_eq!(streams.bits(), bits);
+            let mut system = SystemProcesses::default();
+            system.by_inode.insert(
+                5,
+                vec![Process {
+                    std_streams: streams,
+                    ..process(7, "sh", Executable::Unknown)
+                }],
+            );
+            let bytes = encode_frame(1, &system);
+            assert!(String::from_utf8_lossy(&bytes).contains(&format!(" {bits}\n")));
+            assert_eq!(decode(1, &bytes), Ok(Some(system)));
+        }
+        assert_eq!(StdStreams::from_bits(8), None);
+    }
+
+    #[test]
     fn empty_frame_round_trips() {
         let system = SystemProcesses::default();
         assert_eq!(decode(1, &encode_frame(1, &system)), Ok(Some(system)));
@@ -554,52 +592,57 @@ mod tests {
     fn wrong_sequence_or_version_is_rejected() {
         let bytes = encode_frame(2, &sample());
         assert!(decode(3, &bytes).is_err());
-        let text = String::from_utf8(bytes).unwrap().replace("SWH2", "SWH1"); // the previous version is refused
+        let text = String::from_utf8(bytes).unwrap().replace("SWH3", "SWH2"); // the previous version is refused
         assert!(decode(2, text.as_bytes()).is_err());
     }
 
     #[test]
     fn malformed_lines_are_rejected() {
-        let begin = "SWH2 BEGIN 1 1 1 0 0 -";
+        let begin = "SWH3 BEGIN 1 1 1 0 0 -";
         for bad in [
-            "P 5 7 N61 U U extra",
-            "P 5 7 N61 U",
-            "P 5 7 N61 U X",
-            "P 5 7 N61 U S",
-            "P 5 7 N61 U I",
-            "P 5 7 N61 U I1",
-            "P 5 7 N61 U I1:",
-            "P 5 7 N61 U I:1",
-            "P 5 7 N61 U I1:x",
-            "P 5 7 N61 U I1:2:3",
-            "P 5 7 N61 U I-1:2",
-            "P 5 7 N61 U i1:2",
-            "P 0 7 N61 U U",
-            "P 5 0 N61 U U",
-            "P 5 -7 N61 U U",
-            "P 5 7 N6 U U",
-            "P 5 7 N6G U U",
-            "P 5 7 NAB U U",
-            "P 5 7 61 U U",
-            "P 5 7 N61 X U",
-            "P 5 7 N61 F U",
-            "P 5 7 N61 Uz U",
-            "P 5  7 N61 U U",
-            "P 99999999999999999999999 7 N61 U U",
-            "SWH2 END 1 5",
-            "SWH2 END 2 0",
+            "P 5 7 N61 U U 0 extra",
+            "P 5 7 N61 U U",
+            "P 5 7 N61 U U 8",
+            "P 5 7 N61 U U 9",
+            "P 5 7 N61 U U 00",
+            "P 5 7 N61 U U x",
+            "P 5 7 N61 U U -1",
+            "P 5 7 N61 U X 0",
+            "P 5 7 N61 U S 0",
+            "P 5 7 N61 U I 0",
+            "P 5 7 N61 U I1 0",
+            "P 5 7 N61 U I1: 0",
+            "P 5 7 N61 U I:1 0",
+            "P 5 7 N61 U I1:x 0",
+            "P 5 7 N61 U I1:2:3 0",
+            "P 5 7 N61 U I-1:2 0",
+            "P 5 7 N61 U i1:2 0",
+            "P 0 7 N61 U U 0",
+            "P 5 0 N61 U U 0",
+            "P 5 -7 N61 U U 0",
+            "P 5 7 N6 U U 0",
+            "P 5 7 N6G U U 0",
+            "P 5 7 NAB U U 0",
+            "P 5 7 61 U U 0",
+            "P 5 7 N61 X U 0",
+            "P 5 7 N61 F U 0",
+            "P 5 7 N61 Uz U 0",
+            "P 5  7 N61 U U 0",
+            "P 99999999999999999999999 7 N61 U U 0",
+            "SWH3 END 1 5",
+            "SWH3 END 2 0",
             "garbage",
         ] {
-            let frame = format!("{begin}\n{bad}\nSWH2 END 1 1\n");
+            let frame = format!("{begin}\n{bad}\nSWH3 END 1 1\n");
             assert!(decode(1, frame.as_bytes()).is_err(), "{bad}");
         }
         for bad_begin in [
-            "SWH2 BEGIN 1 1 1 0 0",
-            "SWH2 BEGIN 1 1 1 0 0 Fzz",
-            "SWH2 BEGIN 1 1 1 0 0 x",
-            "SWH2 START 1 1 1 0 0 -",
+            "SWH3 BEGIN 1 1 1 0 0",
+            "SWH3 BEGIN 1 1 1 0 0 Fzz",
+            "SWH3 BEGIN 1 1 1 0 0 x",
+            "SWH3 START 1 1 1 0 0 -",
         ] {
-            assert!(decode(1, format!("{bad_begin}\nSWH2 END 1 0\n").as_bytes()).is_err());
+            assert!(decode(1, format!("{bad_begin}\nSWH3 END 1 0\n").as_bytes()).is_err());
         }
     }
 
@@ -608,15 +651,15 @@ mod tests {
         let mut decoder = FrameDecoder::new(1);
         assert!(decoder.push_line(&vec![b'P'; MAX_LINE_BYTES + 1]).is_err());
 
-        let long_name = format!("P 5 7 N{} U U", "61".repeat(MAX_NAME_BYTES + 1));
-        let frame = format!("SWH2 BEGIN 1 1 1 0 0 -\n{long_name}\nSWH2 END 1 1\n");
+        let long_name = format!("P 5 7 N{} U U 0", "61".repeat(MAX_NAME_BYTES + 1));
+        let frame = format!("SWH3 BEGIN 1 1 1 0 0 -\n{long_name}\nSWH3 END 1 1\n");
         assert!(decode(1, frame.as_bytes()).is_err());
 
         let mut decoder = FrameDecoder::new(1);
-        decoder.push_line(b"SWH2 BEGIN 1 1 1 0 0 -").unwrap();
+        decoder.push_line(b"SWH3 BEGIN 1 1 1 0 0 -").unwrap();
         let mut result = Ok(None);
         for _ in 0..=MAX_ENTRIES {
-            result = decoder.push_line(b"P 5 7 N61 U U");
+            result = decoder.push_line(b"P 5 7 N61 U U 0");
             if result.is_err() {
                 break;
             }
@@ -650,7 +693,7 @@ mod tests {
 
     #[test]
     fn duplicate_pids_for_an_inode_are_merged() {
-        let frame = "SWH2 BEGIN 1 1 1 0 0 -\nP 5 7 N61 U I1:2\nP 5 7 N61 U U\nSWH2 END 1 2\n";
+        let frame = "SWH3 BEGIN 1 1 1 0 0 -\nP 5 7 N61 U I1:2 0\nP 5 7 N61 U U 0\nSWH3 END 1 2\n";
         let decoded = decode(1, frame.as_bytes()).unwrap().unwrap();
         assert_eq!(decoded.by_inode[&5].len(), 1);
     }
@@ -662,13 +705,13 @@ mod tests {
             capabilities: HELPER_CAPABILITIES,
         };
         let line = encode_ready(ready);
-        assert_eq!(line, "SWH2 READY 65534 0000000000080004\n");
+        assert_eq!(line, "SWH3 READY 65534 0000000000080004\n");
         assert_eq!(parse_ready(line.trim_end().as_bytes()), Ok(ready));
         for bad in [
-            "SWH2 READY 65534 80004",
-            "SWH2 READY x 0000000000080004",
-            "SWH2 HELLO 1 0000000000080004",
-            "SWH2 READY 1 000000000008000G",
+            "SWH3 READY 65534 80004",
+            "SWH3 READY x 0000000000080004",
+            "SWH3 HELLO 1 0000000000080004",
+            "SWH3 READY 1 000000000008000G",
         ] {
             assert!(parse_ready(bad.as_bytes()).is_err(), "{bad}");
         }
@@ -731,8 +774,8 @@ mod tests {
     #[test]
     fn decoder_rejects_oversized_responses_and_data_after_the_end() {
         let mut decoder = FrameDecoder::new(1);
-        decoder.push_line(b"SWH2 BEGIN 1 1 1 0 0 -").unwrap();
-        let line = format!("P 5 7 N61 F{} U", "61".repeat(MAX_PATH_BYTES));
+        decoder.push_line(b"SWH3 BEGIN 1 1 1 0 0 -").unwrap();
+        let line = format!("P 5 7 N61 F{} U 0", "61".repeat(MAX_PATH_BYTES));
         let mut result = Ok(None);
         for _ in 0..(MAX_FRAME_BYTES / line.len() + 2) {
             result = decoder.push_line(line.as_bytes());
@@ -743,8 +786,8 @@ mod tests {
         assert_eq!(result, Err(ProtocolError("response too large")));
 
         let mut decoder = FrameDecoder::new(1);
-        decoder.push_line(b"SWH2 BEGIN 1 1 1 0 0 -").unwrap();
-        assert!(decoder.push_line(b"SWH2 END 1 0").unwrap().is_some());
-        assert!(decoder.push_line(b"SWH2 END 1 0").is_err());
+        decoder.push_line(b"SWH3 BEGIN 1 1 1 0 0 -").unwrap();
+        assert!(decoder.push_line(b"SWH3 END 1 0").unwrap().is_some());
+        assert!(decoder.push_line(b"SWH3 END 1 0").is_err());
     }
 }

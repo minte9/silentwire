@@ -216,6 +216,14 @@ pub enum Rule {
     Det004,
     /// Connections to many distinct remote addresses.
     Det005,
+    /// Network connection on a standard stream (remote shell).
+    Det006,
+    /// Shell or relay tool with a non-loopback connection or listener.
+    Det007,
+    /// Executable in a hidden directory of a home folder.
+    Det008,
+    /// Known program name at an unexpected path.
+    Det009,
 }
 
 impl Rule {
@@ -227,6 +235,10 @@ impl Rule {
             Rule::Det003 => "DET-003",
             Rule::Det004 => "DET-004",
             Rule::Det005 => "DET-005",
+            Rule::Det006 => "DET-006",
+            Rule::Det007 => "DET-007",
+            Rule::Det008 => "DET-008",
+            Rule::Det009 => "DET-009",
         }
     }
 }
@@ -256,6 +268,51 @@ pub struct Process {
     /// works across mount namespaces), so FR-005 can check that it is the very file
     /// found at the expected path on this system. `None` if not readable.
     pub exe_file: Option<FileId>,
+    /// Standard streams (descriptors 0, 1, 2) on which this process holds this socket
+    /// (DET-006).
+    pub std_streams: StdStreams,
+}
+
+/// Which standard streams of a process refer to a socket.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StdStreams {
+    /// Descriptor 0.
+    pub stdin: bool,
+    /// Descriptor 1.
+    pub stdout: bool,
+    /// Descriptor 2.
+    pub stderr: bool,
+}
+
+impl StdStreams {
+    /// `true` if any standard stream refers to the socket.
+    pub fn any(self) -> bool {
+        self.stdin || self.stdout || self.stderr
+    }
+
+    /// Marks the stream for descriptor number `fd` (0, 1 or 2; others are ignored).
+    pub fn mark(&mut self, fd: &str) {
+        match fd {
+            "0" => self.stdin = true,
+            "1" => self.stdout = true,
+            "2" => self.stderr = true,
+            _ => {}
+        }
+    }
+
+    /// Bit mask: bit 0 stdin, bit 1 stdout, bit 2 stderr (helper protocol).
+    pub fn bits(self) -> u8 {
+        u8::from(self.stdin) | u8::from(self.stdout) << 1 | u8::from(self.stderr) << 2
+    }
+
+    /// Inverse of [`StdStreams::bits`]; `None` above 7.
+    pub fn from_bits(bits: u8) -> Option<Self> {
+        (bits <= 7).then_some(StdStreams {
+            stdin: bits & 1 != 0,
+            stdout: bits & 2 != 0,
+            stderr: bits & 4 != 0,
+        })
+    }
 }
 
 /// Identity of a file: device and inode number.

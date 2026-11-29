@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::known;
-use crate::model::{Executable, FileId, Process, ProcessScan};
+use crate::model::{Executable, FileId, Process, ProcessScan, StdStreams};
 
 /// Upper bound for small `/proc` files (`stat`, `comm`).
 const MAX_SMALL_FILE_BYTES: u64 = 4096;
@@ -92,7 +92,8 @@ pub(crate) struct Attribution {
 #[derive(Debug, PartialEq, Eq)]
 enum PidOutcome {
     Read {
-        inodes: Vec<u64>,
+        /// Socket inodes held, with the standard streams referring to each.
+        inodes: Vec<(u64, StdStreams)>,
         name: String,
         exe: Executable,
         exe_file: Option<FileId>,
@@ -192,12 +193,13 @@ fn scan_queue(
                 exe_file,
             } => {
                 out.scan.readable += 1;
-                for inode in inodes {
+                for (inode, std_streams) in inodes {
                     out.by_inode.entry(inode).or_default().push(Process {
                         pid,
                         name: name.clone(),
                         exe: exe.clone(),
                         exe_file,
+                        std_streams,
                     });
                 }
             }
@@ -225,11 +227,12 @@ fn try_scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> io::Resu
     // reads, so it belongs to the process identified by `started`. Descriptor numbers
     // listed before that are only candidates; a missing one is skipped.
     let started = start_time(fs, dir)?;
-    // Each socket is recorded once per process, however many descriptors refer to it.
-    let mut inodes = Vec::new();
-    let mut seen = HashSet::new();
+    // Each socket is recorded once per process, however many descriptors refer to it;
+    // the standard streams among those descriptors are combined (DET-006).
+    let mut inodes: Vec<(u64, StdStreams)> = Vec::new();
+    let mut position: HashMap<u64, usize> = HashMap::new();
     for fd in fds {
-        let target = match fs.read_link(&fd_dir.join(fd)) {
+        let target = match fs.read_link(&fd_dir.join(&fd)) {
             Ok(target) => target,
             // A descriptor closed during the scan simply disappears.
             Err(err) if is_gone(&err) => continue,
@@ -239,9 +242,14 @@ fn try_scan_pid(fs: &impl ProcFs, dir: &Path, wanted: &HashSet<u64>) -> io::Resu
         };
         if let Some(inode) = target.to_str().and_then(parse_socket_link)
             && wanted.contains(&inode)
-            && seen.insert(inode)
         {
-            inodes.push(inode);
+            let index = *position.entry(inode).or_insert_with(|| {
+                inodes.push((inode, StdStreams::default()));
+                inodes.len() - 1
+            });
+            if let (Some(fd), Some((_, streams))) = (fd.to_str(), inodes.get_mut(index)) {
+                streams.mark(fd);
+            }
         }
     }
     let (name, exe, exe_file) = if inodes.is_empty() {
@@ -422,7 +430,15 @@ mod tests {
     }
 
     impl FakeFs {
+        /// A process whose descriptors are numbered from 3 (not standard streams).
         fn process(&mut self, pid: u32, name: &str, links: &[&str]) {
+            let numbered: Vec<(usize, &str)> =
+                links.iter().enumerate().map(|(i, t)| (i + 3, *t)).collect();
+            self.process_fds(pid, name, &numbered);
+        }
+
+        /// A process with the given descriptor numbers and link targets.
+        fn process_fds(&mut self, pid: u32, name: &str, links: &[(usize, &str)]) {
             let dir = PathBuf::from(format!("/proc/{pid}"));
             self.dirs
                 .entry(PathBuf::from("/proc"))
@@ -434,7 +450,7 @@ mod tests {
                 .insert(dir.join("comm"), Mutex::new(vec![format!("{name}\n")]));
             let fd_dir = dir.join("fd");
             let mut names = Vec::new();
-            for (fd, target) in links.iter().enumerate() {
+            for &(fd, target) in links {
                 names.push(OsString::from(fd.to_string()));
                 self.links
                     .insert(fd_dir.join(fd.to_string()), PathBuf::from(target));
@@ -510,6 +526,7 @@ mod tests {
         Process {
             pid,
             name: name.to_string(),
+            std_streams: Default::default(),
             exe: crate::model::Executable::Unknown,
             exe_file: None,
         }
@@ -584,7 +601,7 @@ mod tests {
     fn descriptor_closed_during_scan_is_skipped() {
         let mut fs = FakeFs::default();
         fs.process(8, "app", &["socket:[10]", "socket:[20]"]);
-        fs.fail("/proc/8/fd/0", io::ErrorKind::NotFound);
+        fs.fail("/proc/8/fd/3", io::ErrorKind::NotFound);
         let result = scan(&fs, Path::new("/proc"), &wanted(&[10, 20]));
         assert_eq!(result.by_inode.get(&10), None);
         assert_eq!(result.by_inode.get(&20), Some(&vec![proc(8, "app")]));
@@ -667,7 +684,7 @@ mod tests {
             ("/proc/5/comm", 1, ENOENT, "vanished"),
             ("/proc/5/stat", 2, ENOENT, "vanished"), // second start-time read
             ("/proc/5/stat", 1, ESRCH, "vanished"),
-            ("/proc/5/fd/0", 1, EACCES, "inaccessible"), // became protected
+            ("/proc/5/fd/3", 1, EACCES, "inaccessible"), // became protected
         ];
         for (path, nth, errno, expected) in cases {
             let mut fs = FakeFs::default();
@@ -695,6 +712,57 @@ mod tests {
         let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
         assert_eq!(result.scan.inaccessible, 1);
         assert_eq!(result.scan.vanished, 0);
+    }
+
+    #[test]
+    fn standard_streams_holding_a_socket_are_recorded() {
+        let mut fs = FakeFs::default();
+        fs.process_fds(
+            5,
+            "sh",
+            &[
+                (0, "socket:[10]"),
+                (1, "socket:[10]"),
+                (2, "/dev/pts/1"),
+                (3, "socket:[20]"),
+                (4, "socket:[30]"),
+                (7, "socket:[30]"),
+            ],
+        );
+        fs.process_fds(6, "x", &[(2, "socket:[30]"), (9, "socket:[10]")]);
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10, 20, 30]));
+        let streams = |inode: u64, pid: u32| {
+            result.by_inode[&inode]
+                .iter()
+                .find(|p| p.pid == pid)
+                .unwrap()
+                .std_streams
+        };
+        let stdin_stdout = StdStreams {
+            stdin: true,
+            stdout: true,
+            stderr: false,
+        };
+        let stderr = StdStreams {
+            stderr: true,
+            ..StdStreams::default()
+        };
+        assert_eq!(streams(10, 5), stdin_stdout);
+        assert_eq!(streams(20, 5), StdStreams::default(), "descriptor 3");
+        assert_eq!(streams(30, 5), StdStreams::default(), "descriptors 4 and 7");
+        assert_eq!(streams(30, 6), stderr);
+        assert_eq!(streams(10, 6), StdStreams::default(), "per process");
+        assert_eq!(result.by_inode[&10].len(), 2);
+    }
+
+    #[test]
+    fn standard_stream_after_another_descriptor_of_the_same_socket_is_combined() {
+        let mut fs = FakeFs::default();
+        // Directory listing order is not numeric.
+        fs.process_fds(5, "sh", &[(12, "socket:[10]"), (1, "socket:[10]")]);
+        let result = scan(&fs, Path::new("/proc"), &wanted(&[10]));
+        assert_eq!(result.by_inode[&10].len(), 1);
+        assert!(result.by_inode[&10][0].std_streams.stdout);
     }
 
     #[test]
