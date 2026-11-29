@@ -248,10 +248,13 @@ reused across snapshots so the username cache persists.
   urgency hint) when a notice was delivered while the window is unfocused.
 - **Start at login** (`autostart.rs`, FR-008): the collector thread reads, writes and
   deletes `$XDG_CONFIG_HOME/autostart/silentwire.desktop` on the user's request
-  (fixed content, marker line `X-SilentWire-Autostart=1`, `TryExec`). Only an entry
-  with the marker is replaced or deleted; links at the file or folder are refused;
-  the entry is written to a temporary file and renamed. Available only when
-  `/usr/bin/silentwire` exists. `--minimized` minimizes the window on its first frame.
+  (fixed content naming `/usr/bin/silentwire` by absolute path, marker line
+  `X-SilentWire-Autostart=1`, `TryExec`, mode 0600). Only an entry with the marker is
+  replaced or deleted; links at the file or folder and folders other users can write
+  to are refused; a new entry is published with `hard_link` (never replacing), an own
+  entry with `rename`. After a command the state is read again and an error is shown
+  separately. Available only when `/usr/bin/silentwire` exists. `--minimized` asks
+  for minimizing on the first frames until the window is reported minimized.
 - **Frame statistics** (`frame_stats.rs`, `SILENTWIRE_FRAME_STATS=1`): NFR-005
   measurement from eframe's per-frame CPU time (UI and rendering).
 - **GUI dependencies** (D36–D38): `eframe` and `egui_extras` 0.37 with features
@@ -321,7 +324,9 @@ reused across snapshots so the username cache persists.
    Then the recorder updates the baseline (adding DET-010/DET-011) and writes new
    findings to the history file (FR-006, §2.4d); it was created, and the file opened,
    on this thread when it started. The notification policy (FR-007) then decides
-   whether a desktop notification is due and hands it to the notifier thread.
+   whether a desktop notification is due and hands it to the notifier thread. A
+   start-at-login command (FR-008) is handled on this thread too and followed by an
+   immediate snapshot.
 2. It converts the snapshot to display rows, filter keys and status text, and drops
    the raw snapshot.
 3. It publishes the prepared result into the latest-value slot and requests a

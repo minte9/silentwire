@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use silentwire_core::Snapshot;
 
-use crate::autostart::{Autostart, AutostartState};
+use crate::autostart::{Autostart, AutostartView};
 use crate::helper::{HelperCommand, HelperState};
 use crate::history::{HistoryView, Recorder};
 use crate::notify::{Notifications, NotifyView};
@@ -45,8 +45,8 @@ pub struct Published {
     pub history: HistoryView,
     /// Notification status and count (FR-007).
     pub notifications: NotifyView,
-    /// Start-at-login state (FR-008).
-    pub autostart: AutostartState,
+    /// Start-at-login state and the last error (FR-008).
+    pub autostart: AutostartView,
 }
 
 /// A request from the window to the collector thread.
@@ -96,7 +96,10 @@ impl Worker {
                 let mut recorder = recorder();
                 let mut notifications = notifications();
                 let autostart = autostart();
-                let mut autostart_state = autostart.state();
+                let mut autostart_view = AutostartView {
+                    state: autostart.state(),
+                    error: None,
+                };
                 // Notification limits use a monotonic clock (FR-007, D79).
                 let clock = Instant::now();
                 let mut sequence = 0u64;
@@ -118,7 +121,7 @@ impl Worker {
                         helper,
                         history,
                         notifications: notify_view,
-                        autostart: autostart_state,
+                        autostart: autostart_view,
                     });
                     notify();
                     let wait = interval.saturating_sub(started.elapsed());
@@ -134,9 +137,11 @@ impl Worker {
                             } else {
                                 autostart.disable()
                             };
-                            autostart_state = match result {
-                                Ok(()) => autostart.state(),
-                                Err(reason) => AutostartState::Unavailable(reason),
+                            // The state is read again either way, so the checkbox shows
+                            // the file as it is and can be used again after an error.
+                            autostart_view = AutostartView {
+                                state: autostart.state(),
+                                error: result.err(),
                             };
                         }
                         Err(RecvTimeoutError::Disconnected) => break,
@@ -493,5 +498,63 @@ mod tests {
             .is_some_and(|p| p.sequence == 2 && p.history.rows.is_empty())));
         drop(worker);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autostart_commands_publish_the_real_state_also_after_errors() {
+        use crate::autostart::{AutostartState, FILE_NAME};
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "silentwire-worker-autostart-{}-{nanos:09}",
+            std::process::id()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        let path = root.join("autostart").join(FILE_NAME);
+        let factory_path = path.clone();
+        let worker = Worker::start(
+            Counting(Arc::new(AtomicUsize::new(0))),
+            Recorder::disabled,
+            Notifications::disabled,
+            move || Autostart::at(factory_path, true),
+            Duration::from_secs(3600),
+            || {},
+        )
+        .unwrap();
+        let state = |worker: &Worker| worker.latest().map(|p| p.autostart);
+        assert!(wait_until(Duration::from_secs(5), || state(&worker)
+            .is_some_and(|v| v.state == AutostartState::Off)));
+        worker.set_autostart(true);
+        assert!(wait_until(Duration::from_secs(5), || state(&worker)
+            .is_some_and(
+                |v| v.state == AutostartState::On && v.error.is_none()
+            )));
+        // Deleting fails in a read-only folder: the error is shown, the state stays On
+        // (the file is still there) and usable for another try.
+        let dir = path.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        worker.set_autostart(false);
+        let failed = wait_until(Duration::from_secs(5), || {
+            state(&worker).is_some_and(|v| v.error.is_some())
+        });
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(failed);
+        let view = state(&worker).unwrap();
+        assert_eq!(view.state, AutostartState::On);
+        assert!(view.state.usable());
+        worker.set_autostart(false);
+        assert!(wait_until(Duration::from_secs(5), || state(&worker)
+            .is_some_and(
+                |v| v.state == AutostartState::Off && v.error.is_none()
+            )));
+        assert!(!path.exists());
+        drop(worker);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

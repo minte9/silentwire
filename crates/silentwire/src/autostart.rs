@@ -1,14 +1,20 @@
 //! Start at login (FR-008): the user's XDG autostart entry for SilentWire.
 //!
 //! One file, `$XDG_CONFIG_HOME/autostart/silentwire.desktop`, with fixed content and a
-//! marker line. Only a file with that marker is ever replaced or deleted; a link at the
-//! file or folder path is refused. All file work runs on the collector thread.
+//! marker line. Only a file with that marker is ever replaced or deleted; a new entry
+//! never replaces anything (hard link, which fails if the name exists); links at the
+//! file or folder path are refused, and so is a folder other users can write to. All
+//! file work runs on the collector thread.
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+compile_error!("the open flag values below are those of Linux on x86_64 (ADR-0002)");
 
 /// The installed launcher the entry starts.
 pub const LAUNCHER: &str = "/usr/bin/silentwire";
@@ -18,16 +24,19 @@ pub const MARKER: &str = "X-SilentWire-Autostart=1";
 pub const FILE_NAME: &str = "silentwire.desktop";
 /// Longest entry read when checking the state.
 const MAX_READ: u64 = 64 * 1024;
-/// `O_NOFOLLOW` on Linux x86_64 (the only target, ADR-0002).
+/// `O_NOFOLLOW` (Linux x86_64).
 const O_NOFOLLOW: i32 = 0o400_000;
+/// `O_NONBLOCK` (Linux x86_64): opening a FIFO must not block the collector thread.
+const O_NONBLOCK: i32 = 0o4_000;
 
-/// The entry written (FR-008).
+/// The entry written (FR-008). The program is named by absolute path, so nothing
+/// else called `silentwire` earlier in the session's `PATH` is started.
 pub const ENTRY: &str = "[Desktop Entry]
 Type=Application
 Name=SilentWire
 Comment=Network connection monitor (started at login, minimized)
-Exec=silentwire --minimized
-TryExec=silentwire
+Exec=/usr/bin/silentwire --minimized
+TryExec=/usr/bin/silentwire
 Icon=silentwire
 Terminal=false
 X-GNOME-Autostart-enabled=true
@@ -45,7 +54,7 @@ pub enum AutostartState {
     Foreign,
     /// The installed package is missing (development build).
     NotInstalled,
-    /// The state cannot be determined or changed.
+    /// The state cannot be determined.
     Unavailable(&'static str),
 }
 
@@ -60,13 +69,11 @@ impl AutostartState {
         match self {
             AutostartState::Off | AutostartState::On => {
                 "Start SilentWire minimized when you log in. Writes or removes \
-                 ~/.config/autostart/silentwire.desktop. Closing the window still stops \
-                 SilentWire until the next login."
+                 silentwire.desktop in your autostart folder (normally \
+                 ~/.config/autostart). Closing the window still stops SilentWire until \
+                 the next login."
             }
-            AutostartState::Foreign => {
-                "An autostart entry named silentwire.desktop exists that SilentWire did \
-                 not write. It is left unchanged."
-            }
+            AutostartState::Foreign => FOREIGN_NOTE,
             AutostartState::NotInstalled => {
                 "Available in the installed package only (the entry starts \
                  /usr/bin/silentwire)."
@@ -74,6 +81,25 @@ impl AutostartState {
             AutostartState::Unavailable(reason) => reason,
         }
     }
+
+    /// A short message shown next to the checkbox, if any.
+    pub fn note(self) -> Option<&'static str> {
+        match self {
+            AutostartState::Foreign => Some(FOREIGN_NOTE),
+            AutostartState::Unavailable(reason) => Some(reason),
+            _ => None,
+        }
+    }
+}
+
+const FOREIGN_NOTE: &str = "An autostart entry named silentwire.desktop exists that SilentWire did not write; \
+     it is left unchanged.";
+
+/// The state plus the error of the last change, if it failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutostartView {
+    pub state: AutostartState,
+    pub error: Option<&'static str>,
 }
 
 /// The autostart file path from the environment values: `$XDG_CONFIG_HOME` if
@@ -139,29 +165,26 @@ impl Autostart {
         }
     }
 
-    /// Writes the entry (replacing an own entry).
+    /// Writes the entry. A new entry never replaces a file that appeared meanwhile;
+    /// an own entry is replaced atomically.
     pub fn enable(&self) -> Result<(), &'static str> {
-        match self.state() {
-            AutostartState::Off | AutostartState::On => {}
+        let replace = match self.state() {
+            AutostartState::Off => false,
+            AutostartState::On => true,
             other => return Err(other.hint()),
-        }
+        };
         let path = self.path()?;
         let dir = path.parent().ok_or("the autostart folder is not known")?;
         prepare_dir(dir)?;
-        let temp = dir.join(format!(".{FILE_NAME}.{}.tmp", std::process::id()));
-        let written = (|| -> io::Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o644)
-                .custom_flags(O_NOFOLLOW)
-                .open(&temp)?;
-            file.write_all(ENTRY.as_bytes())?;
-            file.sync_all()?;
-            // Replaces the target name itself, never a file a link points to.
+        let temp = write_temp(dir)?;
+        let published = if replace {
+            // Replaces the name itself, never a file a link points to.
             fs::rename(&temp, path)
-        })();
-        if written.is_err() {
+        } else {
+            // Fails if anything appeared at the name since the check.
+            fs::hard_link(&temp, path).and_then(|()| fs::remove_file(&temp))
+        };
+        if published.is_err() {
             let _ = fs::remove_file(&temp);
             return Err("the autostart entry could not be written");
         }
@@ -172,30 +195,72 @@ impl Autostart {
     pub fn disable(&self) -> Result<(), &'static str> {
         match self.state() {
             AutostartState::Off => Ok(()),
-            AutostartState::On => fs::remove_file(self.path()?)
-                .map_err(|_| "the autostart entry could not be deleted"),
+            AutostartState::On => {
+                // `remove_file` unlinks the name and never follows a link.
+                fs::remove_file(self.path()?)
+                    .map_err(|_| "the autostart entry could not be deleted")
+            }
             other => Err(other.hint()),
         }
     }
 }
 
-/// `true` if the regular file at `path` contains the marker line.
+/// Writes the entry to a new temporary file in `dir` (0600) and returns its path.
+fn write_temp(dir: &Path) -> Result<PathBuf, &'static str> {
+    for _ in 0..3 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let temp = dir.join(format!(
+            ".{FILE_NAME}.{}.{nanos:09}.tmp",
+            std::process::id()
+        ));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(O_NOFOLLOW)
+            .open(&temp);
+        let mut file = match file {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("the autostart entry could not be written"),
+        };
+        if file
+            .write_all(ENTRY.as_bytes())
+            .and_then(|()| file.sync_all())
+            .is_err()
+        {
+            let _ = fs::remove_file(&temp);
+            return Err("the autostart entry could not be written");
+        }
+        return Ok(temp);
+    }
+    Err("the autostart entry could not be written")
+}
+
+/// `true` if the regular file at `path` contains the marker line. Read as bytes, so a
+/// file that is not UTF-8 simply counts as not ours.
 fn is_own(path: &Path) -> io::Result<bool> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(path)?;
-    let mut text = String::new();
-    file.take(MAX_READ).read_to_string(&mut text)?;
-    Ok(text.lines().any(|line| line.trim() == MARKER))
+    if !file.metadata()?.is_file() {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_READ).read_to_end(&mut bytes)?;
+    Ok(bytes
+        .split(|&b| b == b'\n')
+        .any(|line| line.trim_ascii() == MARKER.as_bytes()))
 }
 
-/// Creates the autostart folder (0755) if missing; an existing one must be a real
-/// folder owned by the current user.
+/// Creates the autostart folder (0700) if missing. An existing one must be a real
+/// folder owned by the current user that other users cannot write to (group write is
+/// accepted only for the user's own group, as with Ubuntu's per-user groups).
 fn prepare_dir(dir: &Path) -> Result<(), &'static str> {
-    let uid = fs::metadata("/proc/self")
-        .map_err(|_| "the current user is not known")?
-        .uid();
+    let me = fs::metadata("/proc/self").map_err(|_| "the current user is not known")?;
     if let Err(err) = fs::symlink_metadata(dir) {
         if err.kind() != io::ErrorKind::NotFound {
             return Err("the autostart folder cannot be read");
@@ -203,7 +268,7 @@ fn prepare_dir(dir: &Path) -> Result<(), &'static str> {
         if let Some(parent) = dir.parent() {
             fs::create_dir_all(parent).map_err(|_| "the autostart folder cannot be created")?;
         }
-        match DirBuilder::new().mode(0o755).create(dir) {
+        match DirBuilder::new().mode(0o700).create(dir) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
             Err(_) => return Err("the autostart folder cannot be created"),
@@ -213,8 +278,13 @@ fn prepare_dir(dir: &Path) -> Result<(), &'static str> {
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("the autostart folder is a link or not a folder");
     }
-    if meta.uid() != uid {
+    if meta.uid() != me.uid() {
         return Err("the autostart folder belongs to another user");
+    }
+    let others_write = meta.mode() & 0o002 != 0;
+    let foreign_group_write = meta.mode() & 0o020 != 0 && meta.gid() != me.gid();
+    if others_write || foreign_group_write {
+        return Err("other users can write to the autostart folder");
     }
     Ok(())
 }
@@ -269,8 +339,10 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), ENTRY);
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o644
+            0o600
         );
+        assert!(ENTRY.contains("Exec=/usr/bin/silentwire --minimized\n"));
+        assert!(ENTRY.contains("TryExec=/usr/bin/silentwire\n"));
         autostart.enable().unwrap(); // idempotent
         assert_eq!(
             fs::read_dir(path.parent().unwrap()).unwrap().count(),
@@ -332,7 +404,58 @@ mod tests {
     }
 
     #[test]
+    fn folders_other_users_can_write_are_refused() {
+        let root = private_dir("open");
+        let dir = root.join("autostart");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        let autostart = Autostart::at(entry_path(&root), true);
+        assert_eq!(
+            autostart.enable(),
+            Err("other users can write to the autostart folder")
+        );
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        // Group write for the user's own group (Ubuntu's default 0775) is fine.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
+        autostart.enable().unwrap();
+        assert_eq!(autostart.state(), AutostartState::On);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn non_utf8_and_odd_files_count_as_foreign() {
+        let root = private_dir("odd");
+        let path = entry_path(&root);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, [0xff, 0xfe, b'\n', 0x80]).unwrap();
+        let autostart = Autostart::at(path.clone(), true);
+        assert_eq!(autostart.state(), AutostartState::Foreign);
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, format!("[Desktop Entry]\n  {MARKER}  \r\n")).unwrap();
+        assert_eq!(
+            autostart.state(),
+            AutostartState::On,
+            "whitespace around the marker"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn states_and_their_messages() {
+        assert!(AutostartState::Off.usable() && AutostartState::On.usable());
+        assert!(!AutostartState::Foreign.usable());
+        assert!(!AutostartState::NotInstalled.usable());
+        assert!(!AutostartState::Unavailable("x").usable());
+        assert!(AutostartState::Foreign.note().is_some());
+        assert_eq!(AutostartState::NotInstalled.note(), None);
+    }
+
+    #[test]
     fn errors_and_development_builds() {
+        if fs::metadata("/proc/self").unwrap().uid() == 0 {
+            eprintln!("skipped: permissions do not apply to root");
+            return;
+        }
         let root = private_dir("ro");
         fs::set_permissions(&root, fs::Permissions::from_mode(0o500)).unwrap();
         let autostart = Autostart::at(entry_path(&root), true);
@@ -349,10 +472,11 @@ mod tests {
     #[test]
     fn the_entry_is_a_valid_desktop_file() {
         let validator = Path::new("/usr/bin/desktop-file-validate");
-        if !validator.is_file() {
-            eprintln!("skipped: desktop-file-validate not installed");
-            return;
-        }
+        // A documented build prerequisite (scripts/check.sh uses it too).
+        assert!(
+            validator.is_file(),
+            "desktop-file-validate is not installed"
+        );
         let root = private_dir("valid");
         let path = root.join(FILE_NAME);
         fs::write(&path, ENTRY).unwrap();

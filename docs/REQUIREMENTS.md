@@ -498,7 +498,7 @@ on the network.
 
 **Priority:** Should have
 
-**Status:** Approved (2026-11-29, D81)
+**Status:** Approved (2026-11-29, D81; refined after the M12 reviews, D82)
 
 ### User Story
 
@@ -513,22 +513,24 @@ it.
 - Turning it on writes one file, `$XDG_CONFIG_HOME/autostart/silentwire.desktop`
   (default `~/.config/autostart/silentwire.desktop`), the standard XDG autostart
   entry that GNOME reads at login. Its content is fixed:
-  `Exec=silentwire --minimized`, `TryExec=silentwire` (so nothing happens if
-  SilentWire is uninstalled), name, icon, and a marker line identifying it as written
-  by SilentWire. Turning it off deletes that file.
+  `Exec=/usr/bin/silentwire --minimized`, `TryExec=/usr/bin/silentwire` (absolute, so
+  no other program called `silentwire` is started, and nothing happens if SilentWire
+  is uninstalled), name, icon, and a marker line identifying it as written by
+  SilentWire. The file is private to the user (0600). Turning it off deletes that
+  file.
 - The checkbox shows the actual state of the file on every start. A file at that path
   without SilentWire's marker (written by the user or another tool) is never changed
   or deleted; the window says so and the checkbox is disabled.
-- Links at the file or folder path are refused, like for the history file (FR-006).
-  The file is written completely or not at all (written to a temporary file, then
-  renamed).
+- Links at the file or folder path are refused, and so is a folder other users can
+  write to. A new entry never replaces a file that appeared meanwhile; the file is
+  written completely or not at all (written to a temporary file, then published).
 - `silentwire --minimized` starts with the window minimized (taskbar only).
   Everything else works as usual: monitoring, history and notifications.
 - The checkbox is available only in the installed package (`/usr/bin/silentwire`
   exists), because the entry starts the installed program; otherwise it is disabled
   with an explanation.
-- If the file cannot be written or deleted, nothing else is affected and the window
-  shows why.
+- If the file cannot be written or deleted, nothing else is affected, the window shows
+  why, and the checkbox keeps showing the file's actual state and can be used again.
 
 ### Out of Scope
 
