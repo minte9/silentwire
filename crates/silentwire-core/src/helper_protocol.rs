@@ -592,7 +592,7 @@ mod tests {
     fn wrong_sequence_or_version_is_rejected() {
         let bytes = encode_frame(2, &sample());
         assert!(decode(3, &bytes).is_err());
-        let text = String::from_utf8(bytes).unwrap().replace("SWH3", "SWH1"); // the previous version is refused
+        let text = String::from_utf8(bytes).unwrap().replace("SWH3", "SWH2"); // the previous version is refused
         assert!(decode(2, text.as_bytes()).is_err());
     }
 

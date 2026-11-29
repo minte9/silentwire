@@ -101,16 +101,17 @@ impl Default for FileIds {
 /// Recognises `process`, or `None` if its name is not in the list. Only a path that
 /// matches an expected pattern is looked up in `files`.
 pub fn recognize(process: &Process, files: &mut FileIds) -> Option<Recognition> {
-    let entry = KNOWN_PROCESSES.iter().find(|k| k.name == process.name)?;
-    let Executable::Path { path, deleted } = &process.exe else {
-        return Some(Recognition::NameOnly(entry));
-    };
-    if !entry.paths.iter().any(|p| path_matches(p, path)) {
+    // Shared with DET-009, so the hover text and the finding always agree.
+    if let Some((entry, path)) = unexpected_location(process) {
         return Some(Recognition::UnexpectedPath {
             entry,
             path: Arc::clone(path),
         });
     }
+    let entry = entry_for(process)?;
+    let Executable::Path { path, deleted } = &process.exe else {
+        return Some(Recognition::NameOnly(entry));
+    };
     let running = process.exe_file;
     if *deleted {
         // A program updated in place stays on the same file system; one deleted on
@@ -139,11 +140,16 @@ pub fn recognize(process: &Process, files: &mut FileIds) -> Option<Recognition> 
 /// if that path is none of the program's expected paths (DET-009, the
 /// [`Recognition::UnexpectedPath`] case). Compares paths only, without `stat`.
 pub fn unexpected_location(process: &Process) -> Option<(&'static KnownProcess, &Arc<str>)> {
-    let entry = KNOWN_PROCESSES.iter().find(|k| k.name == process.name)?;
+    let entry = entry_for(process)?;
     let Executable::Path { path, .. } = &process.exe else {
         return None;
     };
     (!entry.paths.iter().any(|p| path_matches(p, path))).then_some((entry, path))
+}
+
+/// The list entry for the process name (exact, case-sensitive).
+fn entry_for(process: &Process) -> Option<&'static KnownProcess> {
+    KNOWN_PROCESSES.iter().find(|k| k.name == process.name)
 }
 
 /// The expected paths of `entry` for display: "`/a` or `/b`" (constants, no escaping

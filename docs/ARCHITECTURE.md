@@ -156,7 +156,9 @@ reused across snapshots so the username cache persists.
   once per snapshot; nothing else is read.
   `explanation` turns the result into display-ready text; the only untrusted value,
   the actual path, is escaped and shortened like detection paths.
-- Informational only: no finding, no effect on filters or detection (D62). The view
+- The hover descriptions themselves create no finding (D62). Since M9 the same list
+  also drives DET-009 (a listed name at none of its expected paths, D69), through
+  `known::unexpected_location`, which `recognize` shares. The view
   appends the distinct explanations to the process cell's hover text, once per
   snapshot on the collector thread: unexpected locations, then different or replaced
   files (taken from all processes of the socket), then descriptions of the listed
@@ -245,8 +247,9 @@ reused across snapshots so the username cache persists.
   process of another user); before the start message it also kills pkexec, which
   closes a pending password dialog. The process is always reaped.
 - **Merge:** `Collector::snapshot_with` adds the helper's processes to each socket
-  (union by PID, the user's own observation wins) **before** detection, so DET-001,
-  DET-002 and DET-005 cover all users' processes. `Snapshot::system_scan` carries
+  (union by PID, the user's own observation wins) **before** detection, so the
+  process-based rules (DET-001, DET-002, DET-005 to DET-009) cover all users'
+  processes. `Snapshot::system_scan` carries
   the helper's statistics for the status line.
 - **UI:** "Show all processes…" button; "Waiting for administrator
   authentication…" with Cancel; "Administrator access active" with Stop; messages

@@ -148,7 +148,7 @@ As an Ubuntu user, I want potentially suspicious network activity to be highligh
 
 ### Data Collected for Detection
 
-- For each observable process, the path of its executable (`/proc/<pid>/exe`), including whether the file was deleted. Like file descriptors, it is readable only for the current user's non-protected processes (unless Show all processes is active, FR-004); otherwise it is unknown and DET-001/DET-002 do not apply.
+- For each observable process, the path of its executable (`/proc/<pid>/exe`), including whether the file was deleted. Like file descriptors, it is readable only for the current user's non-protected processes (unless Show all processes is active, FR-004); otherwise it is unknown and DET-001, DET-002, DET-008 and DET-009 do not apply.
 - For each observable process, the identity (device and inode) of its running executable file (`stat` of `/proc/<pid>/exe`, same access rules), used by FR-005 (D66).
 - For each socket held by an observable process, whether it is that process's descriptor 0, 1 or 2 (DET-006). Taken from the descriptor numbers the process scan already lists; no additional reads.
 
@@ -178,16 +178,17 @@ Common-ports list (DET-004): 22, 53, 80, 443, 853, 993, 995, 465, 587, 123, 5353
 ### Known Limitations
 
 - The rules are simple heuristics. A connection without a flag is not necessarily safe, and software designed to avoid detection can do so (for example by running through an interpreter or the dynamic loader, from another user-writable directory, splitting connections across processes, or relaying through a local proxy).
-- DET-001, DET-002 and DET-005 only see observable processes (the current user's non-protected processes, unless Show all processes is active, FR-004).
+- The process-based rules (DET-001, DET-002, DET-005 to DET-009) only see observable processes (the current user's non-protected processes, unless Show all processes is active, FR-004).
 - DET-002 cannot distinguish a deleted file from a file whose name ends in " (deleted)", and it also fires for long-running programs whose file was replaced by a package upgrade.
 - DET-003 does not know firewall rules; a flagged listener may still be blocked.
 - DET-005 also counts connections accepted by a local server (incoming).
 - The port list (DET-004) and the threshold (DET-005) are fixed.
 - Findings are not stored; a short-lived connection's flag disappears with it.
+- DET-006 only sees the process that holds the socket on a standard stream. A remote shell relayed through pipes or a named pipe (e.g. `mkfifo f; sh -i <f | nc host port >f`) puts the socket on `nc`'s other descriptors, so DET-006 does not fire; DET-007 catches it only if the relay keeps a listed name and the remote address is not loopback.
 - DET-006 also fires for legitimate inetd-style services that receive a connection on their standard input (e.g. `xinetd`, systemd units with `StandardInput=socket` and `Accept=yes`); these are rare on a desktop.
 - DET-007 matches by name: a renamed copy of a shell is not caught (unless DET-001/DET-008 apply), and developers' own use of `nc` or `socat` is flagged. A shell that inherited a socket from its parent is also flagged.
 - DET-008 fires for software that legitimately installs under hidden home directories, e.g. `~/.cargo`, `~/.rustup`, `~/.nvm`, `~/.local/bin`, Steam and JetBrains tools. It does not know non-standard home directories outside `/home` and `/root`, and a hidden executable file in a visible directory (e.g. `~/.x`) is not flagged; only hidden directories count.
-- DET-009 fires for legitimate alternative installations of a listed program (e.g. Firefox unpacked from a tarball into the home directory, or a Flatpak build).
+- DET-009 fires for legitimate alternative installations of a listed program (e.g. Firefox unpacked from a tarball into the home directory, a Flatpak build, Docker installed as a snap under `/snap/docker/`, or another Gecko application's `Socket Process`, which is listed with Firefox paths only). It compares path text only: a different file mounted at the expected path in another mount namespace is not flagged (the FR-005 hover shows it as a different file).
 
 ---
 
@@ -205,7 +206,7 @@ As an Ubuntu user, I want to see which process owns every connection, including 
 
 - The window offers an action to show all processes. Nothing changes until the user chooses it.
 - Choosing it asks for an administrator password through the system's standard prompt (polkit). Cancelling or failing leaves the window unchanged and says so.
-- While active, process information (name, PID, executable path) is shown for connections of all users that the system can attribute, and detection rules DET-001, DET-002 and DET-005 apply to them.
+- While active, process information (name, PID, executable path) is shown for connections of all users that the system can attribute, and the process-based detection rules (DET-001, DET-002, DET-005 to DET-009, wording updated after M9, D70) apply to them.
 - The window shows clearly that administrator access is active, and the user can stop it at any time; closing the window stops it too.
 - The graphical application itself never runs with elevated privileges; only a separate helper does, with the minimum rights needed, and only while active.
 - The helper sends no data anywhere, writes no files and does not modify the system.

@@ -58,6 +58,9 @@ Options considered:
    framed by begin/end lines with a sequence number and a protocol version. Any other
    input makes the helper exit. The window treats the output as untrusted (strict
    parsing, size limits) and escapes names and paths as today.
+   *Amended:* each process line also carries the executable's file identity (D66)
+   and the standard streams holding the socket (D69, protocol `SWH3`); the current
+   format is in ARCHITECTURE.md §2.7 and `helper_protocol.rs`.
 5. **Lifetime bound to the window.** The helper exits when its standard input closes
    (window closed or helper stopped from the window). It is never started
    automatically, at login or on its own.
@@ -78,7 +81,7 @@ Options considered:
   the helper then sends a shortened answer with a warning, or the session ends
   after the 3 s timeout, visibly.
 
-- With the helper active, process information (and DET-001/002/005) covers nearly all
+- With the helper active, process information (and the process-based rules DET-001/002/005–009) covers nearly all
   processes; still not visible: closing connections and processes in other network
   namespaces (containers).
 - Each start requires the administrator password (polkit `auth_admin`, D58).

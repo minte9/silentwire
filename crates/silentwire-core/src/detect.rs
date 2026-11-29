@@ -281,12 +281,17 @@ pub fn det006_network_on_std_streams(socket: &Socket, process: &Process) -> Opti
         [first @ .., last] => format!("{} and {last}", first.join(", ")),
         [] => return None,
     };
+    // Only a socket on standard input means input is read from the network.
+    let why = if streams.stdin {
+        "This is how remote shells work: commands are read from the network."
+    } else {
+        "Its output goes to the network, as in remote shells."
+    };
     Some(Finding {
         rule: Rule::Det006,
         severity: Severity::Warning,
         explanation: format!(
-            "{} uses its network connection to {} as standard {streams_text}. This is \
-             how remote shells work: commands are read from the network.",
+            "{} uses its network connection to {} as standard {streams_text}. {why}",
             process_label(process),
             shown_remote(remote)
         ),
@@ -529,9 +534,17 @@ mod tests {
              are read from the network."
         );
         let one = det006_network_on_std_streams(&conn, &on_streams(false, true, false)).unwrap();
-        assert!(one.explanation.contains("as standard output. "));
+        assert!(
+            one.explanation.ends_with(
+                "as standard output. Its output goes to the network, as in remote shells."
+            )
+        );
         let two = det006_network_on_std_streams(&conn, &on_streams(true, false, true)).unwrap();
         assert!(two.explanation.contains("as standard input and error. "));
+        assert!(
+            two.explanation
+                .ends_with("commands are read from the network.")
+        );
         // Loopback counts: a remote shell to a local relay is still a remote shell.
         let local = tcp(
             State::Established,
@@ -808,6 +821,56 @@ mod tests {
             "existing rules still run: {rules:?}"
         );
         assert!(snapshot.sockets[0].findings[0].severity == Severity::Warning);
+
+        // DET-008 and DET-009 through `detect`; on a socket shared with a parent that
+        // holds it on another descriptor, only the child gets DET-006.
+        let disguised = named("sshd", path("/home/a/.x/sshd", false));
+        let child = Process {
+            pid: 4243,
+            ..on_streams(true, false, false)
+        };
+        let parent = Process {
+            pid: 4241,
+            ..named("server", path("/usr/bin/server", false))
+        };
+        let mut snapshot = Snapshot {
+            sockets: vec![
+                sock(
+                    Protocol::Tcp,
+                    State::Listen,
+                    "127.0.0.1:2222",
+                    None,
+                    Processes::Observed(vec![disguised]),
+                ),
+                sock(
+                    Protocol::Tcp,
+                    State::Established,
+                    "127.0.0.1:50000",
+                    Some("127.0.0.1:4444"),
+                    Processes::Observed(vec![parent, child]),
+                ),
+            ],
+            sources: vec![],
+            process_scan: ProcessScan::default(),
+            system_scan: None,
+        };
+        detect(&mut snapshot);
+        let rules: Vec<Rule> = snapshot.sockets[0]
+            .findings
+            .iter()
+            .map(|f| f.rule)
+            .collect();
+        assert!(
+            rules.contains(&Rule::Det008) && rules.contains(&Rule::Det009),
+            "{rules:?}"
+        );
+        let det006: Vec<&Finding> = snapshot.sockets[1]
+            .findings
+            .iter()
+            .filter(|f| f.rule == Rule::Det006)
+            .collect();
+        assert_eq!(det006.len(), 1);
+        assert!(det006[0].explanation.contains("(PID 4243)"));
     }
 
     #[test]
