@@ -188,7 +188,7 @@ Common-ports list (DET-004): 22, 53, 80, 443, 853, 993, 995, 465, 587, 123, 5353
 - DET-006 also fires for legitimate inetd-style services that receive a connection on their standard input (e.g. `xinetd`, systemd units with `StandardInput=socket` and `Accept=yes`); these are rare on a desktop.
 - DET-007 matches by name: a renamed copy of a shell is not caught (unless DET-001/DET-008 apply), and developers' own use of `nc` or `socat` is flagged. A shell that inherited a socket from its parent is also flagged.
 - DET-008 fires for software that legitimately installs under hidden home directories, e.g. `~/.cargo`, `~/.rustup`, `~/.nvm`, `~/.local/bin`, Steam and JetBrains tools. It does not know non-standard home directories outside `/home` and `/root`, and a hidden executable file in a visible directory (e.g. `~/.x`) is not flagged; only hidden directories count.
-- DET-009 fires for legitimate alternative installations of a listed program (e.g. Firefox unpacked from a tarball into the home directory, a Flatpak build, Docker installed as a snap under `/snap/docker/`, or another Gecko application's `Socket Process`, which is listed with Firefox paths only). It compares path text only: a different file mounted at the expected path in another mount namespace is not flagged (the FR-005 hover shows it as a different file).
+- DET-009 fires for legitimate alternative installations of a listed program (e.g. Firefox unpacked from a tarball into the home directory or a Flatpak build). Snap Docker and Thunderbird's `Socket Process` were added to the FR-005 list for this reason (D71). It compares path text only: a different file mounted at the expected path in another mount namespace is not flagged (the FR-005 hover shows it as a different file).
 
 ---
 

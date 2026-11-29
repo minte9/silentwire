@@ -385,18 +385,22 @@ pub const KNOWN_PROCESSES: &[KnownProcess] = &[
     },
     KnownProcess {
         name: "dockerd",
-        paths: &["/usr/bin/dockerd"],
+        paths: &["/usr/bin/dockerd", "/snap/docker/*/bin/dockerd"],
         description: "Docker engine: runs containers and downloads images from registries.",
     },
     KnownProcess {
         name: "docker-proxy",
-        paths: &["/usr/bin/docker-proxy", "/usr/libexec/docker/docker-proxy"],
+        paths: &[
+            "/usr/bin/docker-proxy",
+            "/usr/libexec/docker/docker-proxy",
+            "/snap/docker/*/bin/docker-proxy",
+        ],
         description: "Forwards a published container port; one listener per published \
             port.",
     },
     KnownProcess {
         name: "containerd",
-        paths: &["/usr/bin/containerd"],
+        paths: &["/usr/bin/containerd", "/snap/docker/*/bin/containerd"],
         description: "Container runtime used by Docker.",
     },
     KnownProcess {
@@ -418,9 +422,14 @@ pub const KNOWN_PROCESSES: &[KnownProcess] = &[
     },
     KnownProcess {
         name: "Socket Process",
-        paths: FIREFOX,
-        description: "Firefox's network process: Firefox makes its web connections from \
-            here.",
+        paths: &[
+            "/usr/lib/firefox/firefox",
+            "/snap/firefox/*/usr/lib/firefox/firefox",
+            "/usr/lib/thunderbird/thunderbird",
+            "/snap/thunderbird/*/usr/lib/thunderbird/thunderbird",
+        ],
+        description: "Network process of Firefox or Thunderbird: the browser or mail \
+            client makes its web connections from here.",
     },
     KnownProcess {
         name: "thunderbird",

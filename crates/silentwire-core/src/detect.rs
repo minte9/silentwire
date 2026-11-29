@@ -742,6 +742,27 @@ mod tests {
                 path("/snap/firefox/4793/usr/lib/firefox/firefox", false),
             ),
             named("sshd", Executable::Unknown),
+            // Added after the M9 review (D71).
+            named("dockerd", path("/snap/docker/2915/bin/dockerd", false)),
+            named(
+                "containerd",
+                path("/snap/docker/2915/bin/containerd", false),
+            ),
+            named(
+                "docker-proxy",
+                path("/snap/docker/2915/bin/docker-proxy", false),
+            ),
+            named(
+                "Socket Process",
+                path("/usr/lib/thunderbird/thunderbird", false),
+            ),
+            named(
+                "Socket Process",
+                path(
+                    "/snap/thunderbird/512/usr/lib/thunderbird/thunderbird",
+                    false,
+                ),
+            ),
             named("unlisted", path("/tmp/unlisted", false)),
             named("SSHD", path("/tmp/x", false)),
         ] {
