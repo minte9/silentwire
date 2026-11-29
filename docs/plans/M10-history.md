@@ -1,6 +1,6 @@
 # M10 — Local History and First-Seen Detection: Implementation Plan
 
-**Status:** Approved (2026-11-29, D73, all recommendations in §9)
+**Status:** Implemented and accepted (2026-11-29, D77). Approved (2026-11-29, D73, all recommendations in §9); amended D74–D76
 **Requirements:** FR-006 (approved, D73); PRODUCT.md §7 scope change (D73)
 **Architecture:** ADR-0008 (Accepted, D73; amended D74): `rusqlite` with bundled
 SQLite, new crate `silentwire-history`, pure baseline logic in
