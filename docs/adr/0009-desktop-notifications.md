@@ -1,10 +1,10 @@
 # ADR-0009 — Desktop Notifications through notify-send
 
-**Status:** Proposed (2026-11-29)
+**Status:** Accepted (2026-11-29, D78)
 **Date:** 2026-11-29
 **Amends:** PRODUCT.md §7 and D10 (desktop notifications only), ADR-0005 (package
 dependencies)
-**Requirement:** FR-007 (Draft)
+**Requirement:** FR-007
 
 ## Context
 
@@ -16,7 +16,7 @@ the D-Bus crates `zbus`/`zvariant` are unmaintained (RUSTSEC-2026-0370), and
 
 | | Option | For | Against | Verdict |
 |---|---|---|---|---|
-| A | Run `/usr/bin/notify-send` (package `libnotify-bin`, part of every Ubuntu desktop install) with arguments, no shell | No new crate; no D-Bus code in our process; the tool is maintained by Ubuntu | One short-lived process per notification (rate-limited, at most 20 per hour); no click actions on 20.04; package gains `Depends: libnotify-bin` | **Proposed** |
+| A | Run `/usr/bin/notify-send` (package `libnotify-bin`, part of every Ubuntu desktop install) with arguments, no shell | No new crate; no D-Bus code in our process; the tool is maintained by Ubuntu | One short-lived process per notification (rate-limited, at most 20 per hour); no click actions on 20.04; package gains `Depends: libnotify-bin` | **Chosen (D78)** |
 | B | `gdbus call … org.freedesktop.Notifications.Notify` | No new package | Arguments are GVariant text: untrusted text would have to be encoded into a small language, a new injection surface | Rejected |
 | C | D-Bus crate (`zbus` banned; `dbus` binding to libdbus) | Click actions possible | New dependency with C binding, a D-Bus connection in the GUI process, contrary to D37's direction | Rejected for now |
 | D | In-window notice only | Nothing new | Useless while the window is minimized or covered | Rejected (kept as a complement: urgency hint) |

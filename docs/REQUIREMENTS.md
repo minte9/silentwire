@@ -423,7 +423,7 @@ new appears and can review flags I missed while not looking at the window.
 
 **Priority:** Should have
 
-**Status:** Draft (2026-11-29), for Product Owner approval together with ADR-0009 and the M11 plan
+**Status:** Approved (2026-11-29, D78)
 
 ### User Story
 

@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use silentwire_core::Snapshot;
 
 use crate::helper::{HelperCommand, HelperState};
-use crate::history::{HistoryView, Recorder};
+use crate::history::{HistoryView, Recorder, unix_now};
+use crate::notify::{Notifications, NotifyView};
 use crate::view::{self, Prepared};
 
 /// Something that produces snapshots; the application's
@@ -41,6 +42,8 @@ pub struct Published {
     pub helper: HelperState,
     /// History status and newest events after this snapshot (FR-006).
     pub history: HistoryView,
+    /// Notification status and count (FR-007).
+    pub notifications: NotifyView,
 }
 
 /// A request from the window to the collector thread.
@@ -49,6 +52,8 @@ enum Command {
     Helper(HelperCommand),
     /// Delete all history and restart learning (FR-006).
     ClearHistory,
+    /// Turn notifications on or off for this run (FR-007).
+    SetNotifications(bool),
 }
 
 type Slot = Arc<Mutex<Option<Published>>>;
@@ -72,6 +77,7 @@ impl Worker {
     pub fn start(
         mut source: impl SnapshotSource,
         recorder: impl FnOnce() -> Recorder + Send + 'static,
+        notifications: impl FnOnce() -> Notifications + Send + 'static,
         interval: Duration,
         notify: impl Fn() + Send + 'static,
     ) -> io::Result<Worker> {
@@ -82,21 +88,25 @@ impl Worker {
             .name("silentwire-collector".into())
             .spawn(move || {
                 let mut recorder = recorder();
+                let mut notifications = notifications();
                 let mut sequence = 0u64;
                 loop {
                     let started = Instant::now();
                     let mut snapshot = source.snapshot();
                     recorder.process(&mut snapshot);
+                    notifications.process(&snapshot, unix_now());
                     let prepared = Arc::new(view::prepare(&snapshot));
                     drop(snapshot);
                     sequence += 1;
                     let helper = source.helper_state();
                     let history = recorder.view();
+                    let notify_view = notifications.view();
                     *thread_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Published {
                         sequence,
                         prepared,
                         helper,
                         history,
+                        notifications: notify_view,
                     });
                     notify();
                     let wait = interval.saturating_sub(started.elapsed());
@@ -105,6 +115,7 @@ impl Worker {
                         Err(RecvTimeoutError::Timeout) => continue,
                         Ok(Command::Helper(command)) => source.command(command),
                         Ok(Command::ClearHistory) => recorder.clear(),
+                        Ok(Command::SetNotifications(on)) => notifications.set_enabled(on),
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
@@ -125,6 +136,11 @@ impl Worker {
     /// follows immediately.
     pub fn clear_history(&self) {
         self.send_command(Command::ClearHistory);
+    }
+
+    /// Turns notifications on or off for this run (FR-007).
+    pub fn set_notifications(&self, on: bool) {
+        self.send_command(Command::SetNotifications(on));
     }
 
     fn send_command(&self, command: Command) {
@@ -198,6 +214,7 @@ mod tests {
         let worker = Worker::start(
             Counting(Arc::clone(&calls)),
             Recorder::disabled,
+            Notifications::disabled,
             Duration::from_secs(3600),
             move || {
                 n.fetch_add(1, Ordering::SeqCst);
@@ -218,6 +235,7 @@ mod tests {
         let worker = Worker::start(
             Counting(Arc::clone(&calls)),
             Recorder::disabled,
+            Notifications::disabled,
             Duration::from_millis(20),
             || {},
         )
@@ -252,6 +270,7 @@ mod tests {
         let worker = Worker::start(
             Timed(Arc::clone(&starts), collect_time),
             Recorder::disabled,
+            Notifications::disabled,
             interval,
             || {},
         )
@@ -278,6 +297,7 @@ mod tests {
         let worker = Worker::start(
             Counting(Arc::clone(&calls)),
             Recorder::disabled,
+            Notifications::disabled,
             Duration::from_secs(3600),
             || {},
         )
@@ -303,6 +323,7 @@ mod tests {
         let worker = Worker::start(
             Panicking,
             Recorder::disabled,
+            Notifications::disabled,
             Duration::from_millis(10),
             || {},
         )
@@ -335,6 +356,7 @@ mod tests {
         let worker = Worker::start(
             Recording(Arc::clone(&commands), HelperState::Off),
             Recorder::disabled,
+            Notifications::disabled,
             Duration::from_secs(3600),
             || {},
         )
@@ -414,6 +436,7 @@ mod tests {
                     Duration::ZERO,
                 )
             },
+            Notifications::disabled,
             Duration::from_secs(3600),
             || {},
         )

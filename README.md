@@ -18,11 +18,11 @@ Building needs the development setup described under "Building and Checking" bel
 `desktop-file-utils`).
 
 ```bash
-scripts/build-deb.sh               # builds and verifies target/deb/silentwire_0.4.0_amd64.deb
-dpkg-deb -I target/deb/silentwire_0.4.0_amd64.deb      # review before installing:
-dpkg-deb -c target/deb/silentwire_0.4.0_amd64.deb      # package info and file list
-(cd target/deb && sha256sum -c silentwire_0.4.0_amd64.deb.sha256)  # unchanged since build
-sudo apt install ./target/deb/silentwire_0.4.0_amd64.deb
+scripts/build-deb.sh               # builds and verifies target/deb/silentwire_0.5.0_amd64.deb
+dpkg-deb -I target/deb/silentwire_0.5.0_amd64.deb      # review before installing:
+dpkg-deb -c target/deb/silentwire_0.5.0_amd64.deb      # package info and file list
+(cd target/deb && sha256sum -c silentwire_0.5.0_amd64.deb.sha256)  # unchanged since build
+sudo apt install ./target/deb/silentwire_0.5.0_amd64.deb
 ```
 
 Start **SilentWire** from the application menu (or run `silentwire`). It runs as your
@@ -77,6 +77,15 @@ can read it). Flags are kept for 30 days (at most 10,000) and the list of known
 programs and listeners for 90 days after last use. `Clear history…` deletes everything
 and restarts learning; deleting the `~/.local/share/silentwire` folder does the same.
 `silentwire --no-history` runs without creating or writing the file.
+
+**Notifications (FR-007).** While SilentWire runs, also minimized, a desktop
+notification appears when a Warning (for example a remote shell) or new network
+activity (DET-010, DET-011) shows up. Several at once are combined; there is at most
+one every 10 seconds and 20 per hour, and the same finding is not repeated within an
+hour. Findings already present at start are not notified. The `Notify` checkbox turns
+them off for the current run; `silentwire --no-notifications` for a whole run. GNOME
+shows notifications on the lock screen by default, including their text; this can be
+turned off in Settings → Notifications.
 
 Tested in GNOME on X11 (Ubuntu 20.04).
 

@@ -15,6 +15,7 @@ use silentwire_core::filter::{Filter, StateCategory};
 use crate::frame_stats::FrameStats;
 use crate::helper::{HelperCommand, HelperSession, HelperState, LiveSource};
 use crate::history::{HistoryRow, HistoryStatus, HistoryView, Recorder};
+use crate::notify::{Notifications, NotifyStatus, NotifyView};
 use crate::view::{self, Cell, Prepared, Row};
 use crate::worker::Worker;
 use silentwire_core::Severity;
@@ -50,7 +51,13 @@ the list of programs and listeners seen so far are removed. This cannot be undon
 pub struct Options {
     /// `--no-history`: no history file is created, opened or written (FR-006).
     pub no_history: bool,
+    /// `--no-notifications`: no desktop notifications this run (FR-007).
+    pub no_notifications: bool,
 }
+
+const NOTIFY_HINT: &str = "Show a desktop notification when a Warning or new network \
+activity (DET-010, DET-011) appears, also while this window is minimized. Applies to \
+this run only.";
 
 /// The snapshot currently shown.
 struct Shown {
@@ -59,6 +66,7 @@ struct Shown {
     prepared: Arc<Prepared>,
     helper: HelperState,
     history: HistoryView,
+    notifications: NotifyView,
 }
 
 pub struct SilentWireApp {
@@ -79,6 +87,10 @@ pub struct SilentWireApp {
     show_history: bool,
     /// The "Clear history" confirmation is open.
     confirm_clear: bool,
+    /// The user's choice in the "Notify" checkbox (FR-007).
+    notify_wanted: bool,
+    /// Notifications sent as of the last attention request.
+    notified_seen: u64,
 }
 
 impl SilentWireApp {
@@ -94,9 +106,21 @@ impl SilentWireApp {
                 Recorder::open_default()
             }
         };
-        let worker = Worker::start(source, recorder, REFRESH_INTERVAL, move || {
-            ctx.request_repaint()
-        })
+        let no_notifications = options.no_notifications;
+        let notifications = move || {
+            if no_notifications {
+                Notifications::disabled()
+            } else {
+                Notifications::installed()
+            }
+        };
+        let worker = Worker::start(
+            source,
+            recorder,
+            notifications,
+            REFRESH_INTERVAL,
+            move || ctx.request_repaint(),
+        )
         .map_err(|e| e.to_string());
         SilentWireApp {
             started: Instant::now(),
@@ -109,6 +133,8 @@ impl SilentWireApp {
             visible: view::VisibleRows::default(),
             show_history: false,
             confirm_clear: false,
+            notify_wanted: !options.no_notifications,
+            notified_seen: 0,
         }
     }
 
@@ -132,6 +158,7 @@ impl SilentWireApp {
             prepared: latest.prepared,
             helper: latest.helper,
             history: latest.history,
+            notifications: latest.notifications,
         });
         if let Some(report) = self
             .frame_stats
@@ -211,7 +238,35 @@ impl SilentWireApp {
             ui.separator();
             ui.toggle_value(&mut self.show_history, "History")
                 .on_hover_text(HISTORY_HINT);
+            let status = self.shown.as_ref().map(|s| s.notifications.status);
+            let usable = matches!(status, Some(NotifyStatus::On | NotifyStatus::Off));
+            let checkbox = egui::Checkbox::new(&mut self.notify_wanted, "Notify");
+            if ui
+                .add_enabled(usable, checkbox)
+                .on_hover_text(NOTIFY_HINT)
+                .changed()
+                && let Ok(worker) = &self.worker
+            {
+                worker.set_notifications(self.notify_wanted);
+            }
         });
+    }
+
+    /// Asks the desktop to highlight the window when a notification was sent while it
+    /// is not focused (FR-007).
+    fn request_attention(&mut self, ctx: &egui::Context) {
+        let Some(sent) = self.shown.as_ref().map(|s| s.notifications.sent) else {
+            return;
+        };
+        if sent > self.notified_seen {
+            self.notified_seen = sent;
+            let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+            if !focused {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ));
+            }
+        }
     }
 
     /// The History view (FR-006): recorded flags, newest first, and Clear history.
@@ -473,6 +528,7 @@ impl eframe::App for SilentWireApp {
         }
 
         self.refresh();
+        self.request_attention(ui.ctx());
         let problem = self.monitoring_problem();
 
         egui::Panel::top("filters").show(ui, |ui| {
@@ -500,10 +556,14 @@ impl eframe::App for SilentWireApp {
                         view::updated_text(shown.applied_at.elapsed())
                     ));
                     let status = &shown.history.status;
-                    if let HistoryStatus::Unavailable(_) = status {
-                        ui.label(warning_text(ui, &status.text()));
+                    let notify = shown.notifications.status;
+                    let text = format!("{} · {}", status.text(), notify.text());
+                    if matches!(status, HistoryStatus::Unavailable(_))
+                        || matches!(notify, NotifyStatus::Unavailable(_))
+                    {
+                        ui.label(warning_text(ui, &text));
                     } else {
-                        ui.label(status.text());
+                        ui.label(text);
                     }
                     self.helper_controls(ui, &shown.helper);
                 }

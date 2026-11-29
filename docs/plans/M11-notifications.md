@@ -1,8 +1,8 @@
 # M11 — Desktop Notifications: Implementation Plan
 
-**Status:** Draft, for Product Owner approval
-**Requirements:** FR-007 (Draft); PRODUCT.md §7 / D10 partly lifted (notifications only)
-**Architecture:** ADR-0009 (Proposed): `notify-send` from a notifier thread, pure
+**Status:** Approved (2026-11-29, D78, all recommendations in §9)
+**Requirements:** FR-007 (approved, D78); PRODUCT.md §7 / D10 partly lifted (notifications only, D78)
+**Architecture:** ADR-0009 (Accepted, D78): `notify-send` from a notifier thread, pure
 notification policy in the desktop application
 **Branch:** `m11-notifications` (from `master` after M10)
 
