@@ -342,7 +342,11 @@ new appears and can review flags I missed while not looking at the window.
     not flagged.
 - **Retention:** events older than 30 days are deleted, and at most 10,000 events are
   kept (oldest deleted first). Baseline entries not seen for 90 days are deleted.
-  Retention runs at start and then every hour.
+  Retention runs at start and then every hour; the 10,000 limit is also applied
+  whenever events are added.
+- **Limits (D76):** at most 20,000 baseline entries (when full, new activity is still
+  flagged but no longer remembered, and the window says so) and at most 200 new
+  events per snapshot.
 - The user can clear all history (events and baseline) from the window after a
   confirmation. Deleted data is overwritten in the file (`secure_delete`), the file is
   compacted, and learning starts again.
@@ -379,7 +383,7 @@ new appears and can review flags I missed while not looking at the window.
 | ID | Severity | Condition | Applies to | Example explanation |
 |---|---|---|---|---|
 | DET-010 | Info | After learning, an observable process with a program key has an established **outgoing** TCP connection (as in DET-004) to a non-loopback address, and that program key has never had one before. | That program's outgoing connections | "Program `/opt/x/x` (process `x`, PID 1234) is using the network for the first time since history started on 2026-11-29." |
-| DET-011 | Info | After learning, a TCP socket listens on a non-loopback address (all interfaces or a specific one), and this combination of listener, port and scope has never been seen before. The listener is the program key, or, if the process is not observable, the owning user (e.g. "an unknown program of user `root`"). | That listening socket | "Program `/usr/bin/python3.8` (process `python3`, PID 4321) listens on port 8000 on all interfaces for the first time since history started on 2026-11-29." |
+| DET-011 | Info | After learning, a TCP socket listens on a non-loopback address (all interfaces or a specific one), and this combination of listener, port and scope has never been seen before. The listener is the program key, or, if the process is not observable or its executable path is unknown, the owning user (e.g. "an unknown program of user `root`"). | That listening socket | "Program `/usr/bin/python3.8` (process `python3`, PID 4321) listens on port 8000 on all interfaces for the first time since history started on 2026-11-29." |
 
 ### Out of Scope
 
@@ -403,6 +407,15 @@ new appears and can review flags I missed while not looking at the window.
 - The event log stores addresses that appeared in explanations (DET-004, DET-006,
   DET-007): this is a partial record of past connections, kept for up to 30 days.
 - Changing the system clock affects retention and learning times.
+- A finding that is still present when SilentWire starts again is recorded as a new
+  event (one per session).
+- Programs running as the same user can change the history, for example to make a
+  program count as already known so that DET-010/DET-011 never fire for it.
+- "Clear history" overwrites the content inside the history file and its write-ahead
+  log. Copies the file system keeps elsewhere (SSD wear levelling, journals,
+  snapshots, backups) are outside SilentWire's control.
+- Another local user can open many listeners to fill the baseline (D76); new activity
+  is then flagged but no longer remembered.
 
 ---
 

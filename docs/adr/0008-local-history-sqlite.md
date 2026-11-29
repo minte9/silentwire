@@ -30,7 +30,8 @@ path unaffected.
    SQLite 3.54.1 (public domain) is compiled from the source shipped inside
    `libsqlite3-sys` 0.40 and linked statically. New crates: `rusqlite`,
    `libsqlite3-sys`, `fallible-iterator`, `fallible-streaming-iterator`, and
-   build-only `cc`, `find-msvc-tools`, `shlex`, `pkg-config`, `vcpkg`. The `.deb` needs
+   build-only `cc`, `find-msvc-tools`, `shlex`, `vcpkg` (`pkg-config` was already
+   present). Building now needs a C compiler. The `.deb` needs
    no SQLite package; its copyright file names SQLite. SQLite updates come with
    `libsqlite3-sys` updates (checked by `cargo deny` advisories).
 2. **Code placement:**
@@ -51,12 +52,18 @@ path unaffected.
    - Path: `$XDG_DATA_HOME/silentwire/history.sqlite3`, falling back to
      `$HOME/.local/share/…`, computed by hand, without the banned `directories`
      crate. Directory 0700, file 0600 (umask-independent `chmod` after creation).
-   - Symlinks at the directory or file path are refused (`O_NOFOLLOW`
-     semantics, checked with `symlink_metadata`), so a link cannot redirect writes.
-   - Pragmas: `journal_mode=WAL`, `synchronous=NORMAL`, `secure_delete=ON`,
-     `foreign_keys=ON`, a busy timeout of 1 s. The schema version is kept in
-     `PRAGMA user_version`; a newer version than the application knows makes history
-     unavailable (never downgraded or overwritten).
+   - Symlinks at the directory or file path are refused (`symlink_metadata` checks,
+     `O_NOFOLLOW` on creation, `SQLITE_OPEN_NOFOLLOW` on open), and both must belong
+     to the current user, so a link cannot redirect writes.
+   - Pragmas and settings: `SQLITE_DBCONFIG_DEFENSIVE` on, `trusted_schema` off,
+     `locking_mode=EXCLUSIVE` (one window at a time), `journal_mode=WAL`,
+     `synchronous=NORMAL`, `secure_delete=ON`, a WAL size limit of 1 MiB, a busy
+     timeout of 1 s, `quick_check` at open. The schema version is kept in
+     `PRAGMA user_version` and read before anything changes the file; a newer version
+     makes history unavailable and the file stays untouched. A file with other schema
+     objects (triggers, views) counts as damaged.
+   - Limits against growth driven by other local users (D76): at most 20,000 baseline
+     entries, at most 200 new events per snapshot, 10,000 events enforced on insert.
    - Every SQL statement uses bound parameters; no SQL is built from untrusted text.
 5. **Failure handling:** any database error disables history for the session with a
    short, fixed explanation in the status line. Monitoring and detection never depend
@@ -68,7 +75,7 @@ path unaffected.
 - SilentWire now writes to disk: one file per user, in the user's own data directory.
   ARCHITECTURE.md §5 and README describe what is stored and how to remove it (Clear
   history, or delete the directory).
-- No new runtime package dependency; nine new crates (four of them build-only).
+- No new runtime package dependency; eight new crates (four of them build-only).
   `cargo deny` checks them like all others; the ban list keeps `directories` and
   `ron`.
 - NFR-003/NFR-004 are re-measured with history enabled.

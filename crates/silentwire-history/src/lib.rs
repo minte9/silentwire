@@ -27,10 +27,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, params};
 use silentwire_core::Snapshot;
 use silentwire_core::baseline::{
-    Activity, BASELINE_RETENTION_SECS, Baseline, Changes, Listener, Progress, Scope, Seen,
+    Activity, BASELINE_RETENTION_SECS, Baseline, Changes, Listener, MAX_ENTRIES, Progress, Scope,
+    Seen,
 };
 
 /// File name inside the history folder.
@@ -45,6 +47,13 @@ pub const MAX_EVENTS: i64 = 10_000;
 pub const FLUSH_INTERVAL_SECS: i64 = 60;
 /// Retention runs at most this often.
 pub const RETENTION_INTERVAL_SECS: i64 = 60 * 60;
+/// Most new events recorded per snapshot (D76): a flood of findings cannot grow the
+/// file faster than this; the rest of that snapshot's new findings are not recorded.
+pub const MAX_NEW_EVENTS_PER_SNAPSHOT: usize = 200;
+/// Longest text read back from the file (bounds a hand-edited file).
+const MAX_TEXT_CHARS: i64 = 4000;
+/// Size limit of the write-ahead log after a checkpoint.
+const WAL_SIZE_LIMIT: i64 = 1024 * 1024;
 /// Schema version in `PRAGMA user_version`.
 const SCHEMA_VERSION: i64 = 1;
 
@@ -165,6 +174,8 @@ type EventKey = (&'static str, Arc<str>);
 struct OpenEvent {
     id: i64,
     last_seen: i64,
+    /// `last_seen` changed since it was last written.
+    dirty: bool,
 }
 
 /// The open history file.
@@ -191,22 +202,38 @@ impl History {
         let dir = path.parent().ok_or(HistoryError::Other)?;
         prepare_dir(dir)?;
         prepare_file(path)?;
+        // The final path component was checked above; NOFOLLOW makes SQLite refuse a
+        // link that replaced it meanwhile. (A parent folder writable by other users is
+        // not protected against; the default folder is inside the user's home.)
         let conn = Connection::open_with_flags(
             path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         conn.busy_timeout(Duration::from_secs(1))?;
+        // A hostile file must not run code from its schema, and SQL must not be able
+        // to corrupt the file deliberately.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
         conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        // Read the version before anything changes the file: a file of a newer
+        // version is left exactly as it is.
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(HistoryError::NewerSchema);
+        }
+        let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        if check != "ok" {
+            return Err(HistoryError::Damaged);
+        }
         let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(HistoryError::Other);
         }
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "secure_delete", "ON")?;
-        let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-        if check != "ok" {
-            return Err(HistoryError::Damaged);
-        }
+        conn.pragma_update(None, "journal_size_limit", WAL_SIZE_LIMIT)?;
 
         let mut history = History {
             conn,
@@ -230,6 +257,7 @@ impl History {
             v if v > SCHEMA_VERSION => return Err(HistoryError::NewerSchema),
             _ => return Err(HistoryError::Damaged),
         }
+        check_schema_objects(&tx)?;
         let progress = read_progress(&tx)?;
         let entries = read_baseline(&tx)?;
         tx.commit()?;
@@ -244,7 +272,7 @@ impl History {
     }
 
     /// Records one snapshot (after detection and [`Baseline::observe`]). Returns
-    /// `true` if the stored events changed, so the History view should be reloaded.
+    /// `true` if stored event rows changed, so the History view should be reloaded.
     pub fn record(
         &mut self,
         baseline: &mut Baseline,
@@ -275,41 +303,26 @@ impl History {
         let mut new_events = Vec::new();
         for (key, severity) in current {
             match self.open.get_mut(&key) {
-                Some(event) => event.last_seen = now,
+                Some(event) => {
+                    if event.last_seen != now {
+                        event.last_seen = now;
+                        event.dirty = true;
+                    }
+                }
                 None => new_events.push((key, severity)),
             }
         }
+        // A flood of new findings is cut per snapshot (D76); which ones of that
+        // snapshot are left out is arbitrary.
+        new_events.truncate(MAX_NEW_EVENTS_PER_SNAPSHOT);
 
         let due = now.saturating_sub(self.last_flush) >= FLUSH_INTERVAL_SECS;
         let mut changed = false;
         if !new_events.is_empty() || changes.new_entries > 0 || changes.learning_finished || due {
-            let tx = self.conn.transaction()?;
-            for ((rule, explanation), severity) in new_events {
-                tx.execute(
-                    "INSERT INTO events (first_seen, last_seen, rule, severity, explanation) \
-                     VALUES (?1, ?1, ?2, ?3, ?4)",
-                    params![now, rule, severity, explanation.as_ref()],
-                )?;
-                let id = tx.last_insert_rowid();
-                self.open
-                    .insert((rule, explanation), OpenEvent { id, last_seen: now });
-                self.event_count += 1;
-            }
-            for event in self.open.values().chain(&self.closed) {
-                tx.execute(
-                    "UPDATE events SET last_seen = ?2 WHERE id = ?1",
-                    params![event.id, event.last_seen],
-                )?;
-            }
-            write_baseline_changes(&tx, baseline)?;
-            tx.commit()?;
-            self.closed.clear();
-            self.last_flush = now;
-            changed = true;
+            changed = self.write(baseline, new_events, now)?;
         }
         if now.saturating_sub(self.last_retention) >= RETENTION_INTERVAL_SECS {
-            self.retention(baseline, now)?;
-            changed = true;
+            changed |= self.retention(baseline, now)?;
         }
         Ok(changed)
     }
@@ -317,28 +330,80 @@ impl History {
     /// Writes pending last-seen times and baseline changes (e.g. when the window
     /// closes).
     pub fn flush(&mut self, baseline: &mut Baseline, now: i64) -> Result<(), HistoryError> {
+        self.write(baseline, Vec::new(), now).map(|_| ())
+    }
+
+    /// One transaction: inserts new events (then trims to [`MAX_EVENTS`]), writes
+    /// changed last-seen times and baseline changes. Returns `true` if any event row
+    /// changed.
+    fn write(
+        &mut self,
+        baseline: &mut Baseline,
+        new_events: Vec<(EventKey, &'static str)>,
+        now: i64,
+    ) -> Result<bool, HistoryError> {
+        let mut changed = !new_events.is_empty();
         let tx = self.conn.transaction()?;
-        for event in self.open.values().chain(&self.closed) {
+        let mut inserted = Vec::new();
+        for ((rule, explanation), severity) in new_events {
+            tx.execute(
+                "INSERT INTO events (first_seen, last_seen, rule, severity, explanation) \
+                 VALUES (?1, ?1, ?2, ?3, ?4)",
+                params![now, rule, severity, explanation.as_ref()],
+            )?;
+            inserted.push(((rule, explanation), tx.last_insert_rowid()));
+        }
+        for event in self.open.values().chain(&self.closed).filter(|e| e.dirty) {
             tx.execute(
                 "UPDATE events SET last_seen = ?2 WHERE id = ?1",
                 params![event.id, event.last_seen],
             )?;
+            changed = true;
+        }
+        let mut trimmed = false;
+        if !inserted.is_empty() {
+            trimmed = tx.execute(
+                "DELETE FROM events WHERE id <= \
+                 (SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?1)",
+                [MAX_EVENTS],
+            )? > 0;
         }
         write_baseline_changes(&tx, baseline)?;
+        let count: i64 = if inserted.is_empty() {
+            self.event_count
+        } else {
+            tx.query_row("SELECT count(*) FROM events", [], |r| r.get(0))?
+        };
         tx.commit()?;
+        // Memory is updated only after the commit.
+        for (key, id) in inserted {
+            let event = OpenEvent {
+                id,
+                last_seen: now,
+                dirty: false,
+            };
+            self.open.insert(key, event);
+        }
+        for event in self.open.values_mut() {
+            event.dirty = false;
+        }
         self.closed.clear();
+        self.event_count = count;
         self.last_flush = now;
-        Ok(())
+        if trimmed {
+            self.forget_deleted()?;
+        }
+        Ok(changed)
     }
 
-    /// The newest `limit` events, newest first.
+    /// The newest `limit` events, newest first. Texts are cut to a bounded length.
     pub fn recent_events(&self, limit: usize) -> Result<Vec<Event>, HistoryError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut statement = self.conn.prepare(
-            "SELECT first_seen, last_seen, rule, severity, explanation FROM events \
-             ORDER BY id DESC LIMIT ?1",
+            "SELECT first_seen, last_seen, substr(rule, 1, ?2), substr(severity, 1, ?2), \
+             substr(explanation, 1, ?2) FROM events ORDER BY id DESC LIMIT ?1",
         )?;
-        let rows = statement.query_map([limit], |r| {
+        let rows = statement.query_map([limit, MAX_TEXT_CHARS], |r| {
             Ok(Event {
                 first_seen: r.get(0)?,
                 last_seen: r.get(1)?,
@@ -358,6 +423,10 @@ impl History {
         let progress = Progress::new(now, learning);
         write_progress(&tx, progress)?;
         tx.commit()?;
+        // Checkpoint first, so the zeroed pages (secure_delete) overwrite the old
+        // content in the database file itself; then compact and truncate the log.
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         self.conn.execute_batch("VACUUM;")?;
         self.conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
@@ -369,14 +438,15 @@ impl History {
         Ok(Baseline::new([], progress))
     }
 
-    /// Applies the retention rules to the file and the in-memory baseline.
-    fn retention(&mut self, baseline: &mut Baseline, now: i64) -> Result<(), HistoryError> {
+    /// Applies the retention rules to the file and the in-memory baseline. Returns
+    /// `true` if events were deleted.
+    fn retention(&mut self, baseline: &mut Baseline, now: i64) -> Result<bool, HistoryError> {
         let tx = self.conn.transaction()?;
-        tx.execute(
+        let mut deleted = tx.execute(
             "DELETE FROM events WHERE last_seen < ?1",
             [now.saturating_sub(EVENT_RETENTION_SECS)],
         )?;
-        tx.execute(
+        deleted += tx.execute(
             "DELETE FROM events WHERE id <= \
              (SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?1)",
             [MAX_EVENTS],
@@ -387,26 +457,31 @@ impl History {
             "DELETE FROM baseline WHERE last_seen < ?1",
             [now.saturating_sub(BASELINE_RETENTION_SECS)],
         )?;
-        self.event_count = tx.query_row("SELECT count(*) FROM events", [], |r| r.get(0))?;
+        let count: i64 = tx.query_row("SELECT count(*) FROM events", [], |r| r.get(0))?;
         tx.commit()?;
+        self.event_count = count;
         baseline.expire(now);
-        let remaining: HashSet<i64> = self.existing_ids()?;
-        self.open.retain(|_, e| remaining.contains(&e.id));
-        self.closed.retain(|e| remaining.contains(&e.id));
+        if deleted > 0 {
+            self.forget_deleted()?;
+        }
         self.last_retention = now;
-        Ok(())
+        Ok(deleted > 0)
     }
 
-    /// Row ids of the currently tracked events that still exist.
-    fn existing_ids(&self) -> Result<HashSet<i64>, HistoryError> {
-        let mut ids = HashSet::new();
+    /// Stops tracking events whose rows were deleted (a finding still present is then
+    /// recorded again as a new event).
+    fn forget_deleted(&mut self) -> Result<(), HistoryError> {
+        let mut remaining = HashSet::new();
         let mut statement = self.conn.prepare("SELECT 1 FROM events WHERE id = ?1")?;
         for id in self.open.values().chain(&self.closed).map(|e| e.id) {
             if statement.query_row([id], |_| Ok(())).optional()?.is_some() {
-                ids.insert(id);
+                remaining.insert(id);
             }
         }
-        Ok(ids)
+        drop(statement);
+        self.open.retain(|_, e| remaining.contains(&e.id));
+        self.closed.retain(|e| remaining.contains(&e.id));
+        Ok(())
     }
 }
 
@@ -489,6 +564,35 @@ fn prepare_file(path: &Path) -> Result<(), HistoryError> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
+}
+
+/// The objects of schema version 1 (type, name). Anything else in the file, such as a
+/// trigger or view added by another program, makes it count as damaged.
+const SCHEMA_OBJECTS: [(&str, &str); 4] = [
+    ("index", "events_last_seen"),
+    ("table", "baseline"),
+    ("table", "events"),
+    ("table", "meta"),
+];
+
+/// Fails with [`HistoryError::Damaged`] unless the file contains exactly the objects
+/// of the current schema (SQLite's internal automatic indexes aside).
+fn check_schema_objects(tx: &Transaction<'_>) -> Result<(), HistoryError> {
+    let mut statement = tx
+        .prepare("SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_autoindex_%'")?;
+    let mut found = statement
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    found.sort();
+    let expected: Vec<(String, String)> = SCHEMA_OBJECTS
+        .iter()
+        .map(|(t, n)| ((*t).to_string(), (*n).to_string()))
+        .collect();
+    if found == expected {
+        Ok(())
+    } else {
+        Err(HistoryError::Damaged)
+    }
 }
 
 fn write_progress(tx: &Transaction<'_>, progress: Progress) -> Result<(), HistoryError> {
@@ -585,9 +689,14 @@ fn decode(kind: i64, who: &str, port: i64, scope: &str) -> Option<Activity> {
 }
 
 fn read_baseline(tx: &Transaction<'_>) -> Result<Vec<(Activity, Seen)>, HistoryError> {
-    let mut statement =
-        tx.prepare("SELECT kind, who, port, scope, first_seen, last_seen FROM baseline")?;
-    let rows = statement.query_map([], |r| {
+    // At most MAX_ENTRIES rows, each text bounded, so a hand-edited file cannot
+    // exhaust memory at start.
+    let max_entries = i64::try_from(MAX_ENTRIES).unwrap_or(i64::MAX);
+    let mut statement = tx.prepare(
+        "SELECT kind, substr(who, 1, ?1), port, substr(scope, 1, 64), first_seen, last_seen \
+         FROM baseline LIMIT ?2",
+    )?;
+    let rows = statement.query_map([MAX_TEXT_CHARS * 4, max_entries], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,

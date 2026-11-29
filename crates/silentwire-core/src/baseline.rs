@@ -27,6 +27,11 @@ pub const FIRST_SEEN_WINDOW_SECS: i64 = 10 * 60;
 /// Baseline entries not seen for this long are forgotten (FR-006 retention).
 pub const BASELINE_RETENTION_SECS: i64 = 90 * 24 * 60 * 60;
 
+/// Most baseline entries kept (D76). Other local users can create listeners at will,
+/// so the baseline must not grow without limit. When it is full, new activity is
+/// still flagged but not remembered.
+pub const MAX_ENTRIES: usize = 20_000;
+
 /// Longest gap between two snapshots that counts as monitoring time (suspend or a
 /// stalled collector does not count).
 const MAX_COUNTED_GAP: Duration = Duration::from_secs(10);
@@ -116,6 +121,8 @@ pub struct Changes {
     pub new_entries: usize,
     /// Learning ended in this snapshot.
     pub learning_finished: bool,
+    /// New activities not remembered because the baseline is full ([`MAX_ENTRIES`]).
+    pub not_stored: usize,
 }
 
 impl Baseline {
@@ -149,6 +156,11 @@ impl Baseline {
         self.seen.is_empty()
     }
 
+    /// `true` if the baseline holds [`MAX_ENTRIES`] entries.
+    pub fn is_full(&self) -> bool {
+        self.seen.len() >= MAX_ENTRIES
+    }
+
     /// The entry for `activity`, if known.
     pub fn get(&self, activity: &Activity) -> Option<Seen> {
         self.seen.get(activity).copied()
@@ -177,6 +189,9 @@ impl Baseline {
     /// learning time up to a limit.
     pub fn observe(&mut self, snapshot: &mut Snapshot, now: i64, elapsed: Duration) -> Changes {
         let mut changes = Changes::default();
+        // Learning state before this snapshot: activity first seen in the snapshot that
+        // ends learning still counts as learned.
+        let ended_before = self.progress.learning_ended;
         if self.is_learning() {
             let counted = elapsed.min(MAX_COUNTED_GAP);
             self.progress.learning_left = self.progress.learning_left.saturating_sub(counted);
@@ -190,9 +205,9 @@ impl Baseline {
         for socket in &mut snapshot.sockets {
             let mut findings = Vec::new();
             for (activity, process) in activities(socket, &listeners) {
-                let seen = self.touch(&activity, now, &mut changes);
+                let seen = self.touch(activity.clone(), now, ended_before, &mut changes);
                 if self.is_first_seen(seen, now) {
-                    findings.extend(self.finding(&activity, process.as_ref(), socket));
+                    findings.extend(self.finding(&activity, process, socket));
                 }
             }
             if !findings.is_empty() {
@@ -204,25 +219,43 @@ impl Baseline {
     }
 
     /// Records `activity` as seen now and returns its entry.
-    fn touch(&mut self, activity: &Activity, now: i64, changes: &mut Changes) -> Seen {
-        let seen = self.seen.entry(activity.clone()).or_insert_with(|| {
-            changes.new_entries += 1;
-            Seen {
-                first: now,
-                last: now,
-            }
-        });
-        seen.last = seen.last.max(now);
-        let seen = *seen;
-        self.dirty.insert(activity.clone());
+    fn touch(
+        &mut self,
+        activity: Activity,
+        now: i64,
+        ended_before: Option<i64>,
+        changes: &mut Changes,
+    ) -> Seen {
+        if let Some(seen) = self.seen.get_mut(&activity) {
+            seen.last = seen.last.max(now);
+            let seen = *seen;
+            self.dirty.insert(activity);
+            return seen;
+        }
+        // After learning (ended in an earlier snapshot), a new entry always counts as
+        // later than the end of learning, even if the clock was set back meanwhile.
+        let first = match ended_before {
+            Some(ended) => now.max(ended.saturating_add(1)),
+            None => now,
+        };
+        let seen = Seen { first, last: first };
+        if self.is_full() {
+            // Flagged on every snapshot while it lasts, but not remembered (D76).
+            changes.not_stored += 1;
+            return seen;
+        }
+        changes.new_entries += 1;
+        self.seen.insert(activity.clone(), seen);
+        self.dirty.insert(activity);
         seen
     }
 
-    /// `true` if an entry was first seen after learning, within the window.
+    /// `true` if an entry was first seen after learning ended (strictly later, so the
+    /// snapshot that ends learning flags nothing), within the window.
     fn is_first_seen(&self, seen: Seen, now: i64) -> bool {
         self.progress
             .learning_ended
-            .is_some_and(|ended| seen.first >= ended)
+            .is_some_and(|ended| seen.first > ended)
             && now.saturating_sub(seen.first) < FIRST_SEEN_WINDOW_SECS
     }
 
@@ -297,10 +330,10 @@ fn user_label(socket: &Socket, uid: u32) -> String {
 
 /// The activities of one socket, each with the process it belongs to (none for an
 /// unknown program).
-fn activities(
-    socket: &Socket,
+fn activities<'a>(
+    socket: &'a Socket,
     listeners: &[std::net::SocketAddr],
-) -> Vec<(Activity, Option<Process>)> {
+) -> Vec<(Activity, Option<&'a Process>)> {
     if socket.protocol != Protocol::Tcp {
         return Vec::new();
     }
@@ -319,8 +352,7 @@ fn activities(
             observed
                 .iter()
                 .filter_map(|p| {
-                    program_key(&p.exe)
-                        .map(|program| (Activity::Outgoing { program }, Some(p.clone())))
+                    program_key(&p.exe).map(|program| (Activity::Outgoing { program }, Some(p)))
                 })
                 .collect()
         }
@@ -335,7 +367,7 @@ fn activities(
                 Scope::Address(ip)
             };
             let port = socket.local.port();
-            let mut out: Vec<(Activity, Option<Process>)> = observed
+            let mut out: Vec<(Activity, Option<&Process>)> = observed
                 .iter()
                 .filter_map(|p| {
                     program_key(&p.exe).map(|program| {
@@ -345,7 +377,7 @@ fn activities(
                             port,
                             scope: scope.clone(),
                         };
-                        (activity, Some(p.clone()))
+                        (activity, Some(p))
                     })
                 })
                 .collect();
@@ -758,6 +790,63 @@ mod tests {
         assert!(!text.contains('\u{1b}') && !text.contains('\n'), "{text}");
         assert!(!text.contains("` (PID 1)"), "{text}");
         assert!(text.chars().count() < 1000);
+    }
+
+    #[test]
+    fn the_snapshot_that_ends_learning_flags_nothing() {
+        let mut baseline = Baseline::new([], Progress::new(T0, Duration::from_secs(2)));
+        let mut snap = snapshot(vec![outgoing("/opt/x/x")]);
+        let changes = baseline.observe(&mut snap, T0 + 2, 2 * SEC);
+        assert!(changes.learning_finished);
+        assert_eq!(changes.new_entries, 1);
+        assert!(snap.sockets[0].findings.is_empty());
+        // The next new activity is flagged.
+        let mut snap = snapshot(vec![outgoing("/opt/y/y")]);
+        baseline.observe(&mut snap, T0 + 4, 2 * SEC);
+        assert_eq!(rules(&snap), vec![vec![Rule::Det010]]);
+    }
+
+    #[test]
+    fn a_clock_set_back_after_learning_still_flags_new_activity() {
+        let mut baseline = learned();
+        let mut snap = snapshot(vec![outgoing("/opt/x/x")]);
+        baseline.observe(&mut snap, T0 - 500, 2 * SEC);
+        assert_eq!(rules(&snap), vec![vec![Rule::Det010]]);
+        let seen = baseline
+            .get(&Activity::Outgoing {
+                program: "/opt/x/x".into(),
+            })
+            .unwrap();
+        assert_eq!(seen.first, T0 + 1);
+    }
+
+    #[test]
+    fn a_full_baseline_flags_but_does_not_remember() {
+        let entries = (0..MAX_ENTRIES).map(|i| {
+            (
+                Activity::Outgoing {
+                    program: format!("/p/{i}").into(),
+                },
+                Seen {
+                    first: T0 - 7200,
+                    last: T0 - 7200,
+                },
+            )
+        });
+        let mut baseline = Baseline::new(entries, Progress::new(T0 - 9000, Duration::ZERO));
+        assert!(baseline.is_full());
+        for _ in 0..2 {
+            let mut snap = snapshot(vec![outgoing("/opt/new/new")]);
+            let changes = baseline.observe(&mut snap, T0, 2 * SEC);
+            assert_eq!(changes.not_stored, 1);
+            assert_eq!(changes.new_entries, 0);
+            assert_eq!(rules(&snap), vec![vec![Rule::Det010]], "flagged every time");
+        }
+        assert_eq!(baseline.len(), MAX_ENTRIES);
+        // Known entries are still updated.
+        let mut snap = snapshot(vec![outgoing("/p/7")]);
+        baseline.observe(&mut snap, T0, 2 * SEC);
+        assert!(snap.sockets[0].findings.is_empty());
     }
 
     #[test]

@@ -38,7 +38,9 @@ process owns each connection. It only reads this information, sends nothing anyw
 and changes nothing. Click Stop to end it.";
 
 const HISTORY_HINT: &str = "Flags recorded on this computer, newest first (times in UTC). \
-Kept for 30 days in a private file in your home folder; nothing is sent anywhere.";
+Flags are kept for 30 days, and the list of programs and listening ports seen so far for \
+90 days after their last use, in a private file in your home folder. Nothing is sent \
+anywhere.";
 
 const CLEAR_QUESTION: &str = "Delete all history and restart learning? Recorded flags and \
 the list of programs and listeners seen so far are removed. This cannot be undone.";
@@ -83,11 +85,14 @@ impl SilentWireApp {
     pub fn new(cc: &eframe::CreationContext<'_>, options: Options) -> Self {
         let ctx = cc.egui_ctx.clone();
         let source = LiveSource::new(Collector::new(), HelperSession::installed());
-        // Opening is quick (a small local file); errors are shown, never fatal.
-        let recorder = if options.no_history {
-            Recorder::disabled()
-        } else {
-            Recorder::open_default()
+        // The history is opened on the collector thread (ADR-0008 §3).
+        let no_history = options.no_history;
+        let recorder = move || {
+            if no_history {
+                Recorder::disabled()
+            } else {
+                Recorder::open_default()
+            }
         };
         let worker = Worker::start(source, recorder, REFRESH_INTERVAL, move || {
             ctx.request_repaint()

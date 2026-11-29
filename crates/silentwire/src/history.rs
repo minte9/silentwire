@@ -22,9 +22,13 @@ pub enum HistoryStatus {
     /// Disabled with `--no-history`.
     Off,
     /// Building the baseline; first-seen rules are not active yet.
-    Learning { minutes_left: u64, events: i64 },
+    Learning {
+        minutes_left: u64,
+        events: i64,
+        baseline_full: bool,
+    },
     /// Recording, first-seen rules active.
-    On { events: i64 },
+    On { events: i64, baseline_full: bool },
     /// Could not be opened or written this session.
     Unavailable(&'static str),
 }
@@ -34,12 +38,21 @@ impl HistoryStatus {
     pub fn text(&self) -> String {
         match self {
             HistoryStatus::Off => "History: off (--no-history)".to_string(),
-            HistoryStatus::Learning { minutes_left, .. } => {
-                format!("History: learning, {minutes_left} min left")
-            }
-            HistoryStatus::On { events } => format!(
-                "History: on ({events} {})",
-                if *events == 1 { "event" } else { "events" }
+            HistoryStatus::Learning {
+                minutes_left,
+                baseline_full,
+                ..
+            } => format!(
+                "History: learning, {minutes_left} min left{}",
+                full_note(*baseline_full)
+            ),
+            HistoryStatus::On {
+                events,
+                baseline_full,
+            } => format!(
+                "History: on ({events} {}){}",
+                if *events == 1 { "event" } else { "events" },
+                full_note(*baseline_full)
             ),
             HistoryStatus::Unavailable(reason) => format!("History unavailable: {reason}"),
         }
@@ -51,6 +64,16 @@ impl HistoryStatus {
             self,
             HistoryStatus::Learning { .. } | HistoryStatus::On { .. }
         )
+    }
+}
+
+/// Status addition when the baseline reached its size limit (D76).
+fn full_note(full: bool) -> &'static str {
+    if full {
+        "; list of known programs and ports is full: new activity is flagged but not \
+         remembered"
+    } else {
+        ""
     }
 }
 
@@ -243,14 +266,19 @@ impl Recorder {
     fn update_status(&mut self) {
         let Some(active) = &self.active else { return };
         let events = active.store.event_count();
+        let baseline_full = active.baseline.is_full();
         self.status = if active.baseline.is_learning() {
             let left = active.baseline.progress().learning_left.as_secs();
             HistoryStatus::Learning {
                 minutes_left: left.div_ceil(60),
                 events,
+                baseline_full,
             }
         } else {
-            HistoryStatus::On { events }
+            HistoryStatus::On {
+                events,
+                baseline_full,
+            }
         };
     }
 
@@ -274,6 +302,22 @@ impl Drop for Recorder {
 mod tests {
     use super::*;
     use silentwire_core::{Finding, ProcessScan, Rule};
+    use std::os::unix::fs::DirBuilderExt;
+
+    /// A new folder only this user can use, with an unpredictable name (no shared
+    /// /tmp path another user could prepare).
+    fn private_temp_dir(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "silentwire-{label}-{}-{nanos:09}",
+            std::process::id()
+        ));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn rows_from_the_file_are_sanitised_and_bounded() {
@@ -309,21 +353,22 @@ mod tests {
     #[test]
     fn status_texts() {
         assert_eq!(HistoryStatus::Off.text(), "History: off (--no-history)");
+        let learning = HistoryStatus::Learning {
+            minutes_left: 7,
+            events: 0,
+            baseline_full: false,
+        };
+        assert_eq!(learning.text(), "History: learning, 7 min left");
+        let on = |events, baseline_full| HistoryStatus::On {
+            events,
+            baseline_full,
+        };
+        assert_eq!(on(1, false).text(), "History: on (1 event)");
+        assert_eq!(on(1284, false).text(), "History: on (1284 events)");
         assert_eq!(
-            HistoryStatus::Learning {
-                minutes_left: 42,
-                events: 0
-            }
-            .text(),
-            "History: learning, 42 min left"
-        );
-        assert_eq!(
-            HistoryStatus::On { events: 1 }.text(),
-            "History: on (1 event)"
-        );
-        assert_eq!(
-            HistoryStatus::On { events: 1284 }.text(),
-            "History: on (1284 events)"
+            on(2, true).text(),
+            "History: on (2 events); list of known programs and ports is full: new \
+             activity is flagged but not remembered"
         );
         assert_eq!(
             HistoryStatus::Unavailable("the disk is full").text(),
@@ -354,9 +399,43 @@ mod tests {
     }
 
     #[test]
-    fn records_and_clears_through_a_real_file() {
-        let dir = std::env::temp_dir().join(format!("silentwire-recorder-{}", std::process::id()));
+    fn a_write_failure_makes_history_unavailable_and_findings_stay() {
+        let dir = private_temp_dir("failure");
+        let path = dir.join("silentwire").join(silentwire_history::FILE_NAME);
+        let opened = History::open(&path, unix_now(), Duration::ZERO);
+        let mut recorder = Recorder::from_result(opened, Duration::ZERO);
+        assert!(recorder.view().status.is_active());
+        recorder.fail(&HistoryError::DiskFull);
+        let mut snap = empty();
+        snap.sockets = vec![silentwire_core::Socket {
+            protocol: silentwire_core::Protocol::Tcp,
+            family: silentwire_core::IpFamily::V4,
+            local: "10.0.0.2:5".parse().unwrap(),
+            remote: None,
+            state: silentwire_core::State::Listen,
+            owner: silentwire_core::Owner::Unknown,
+            inode: Some(1),
+            processes: silentwire_core::Processes::Unobserved,
+            findings: vec![Finding {
+                rule: Rule::Det003,
+                severity: Severity::Info,
+                explanation: "listener".into(),
+            }],
+        }];
+        recorder.process(&mut snap);
+        recorder.clear();
+        assert_eq!(
+            recorder.view().status,
+            HistoryStatus::Unavailable("the disk is full")
+        );
+        assert_eq!(snap.sockets[0].findings.len(), 1, "detection unaffected");
+        drop(recorder);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn records_and_clears_through_a_real_file() {
+        let dir = private_temp_dir("recorder");
         let path = dir.join("silentwire").join(silentwire_history::FILE_NAME);
         let opened = History::open(&path, unix_now(), Duration::from_secs(120));
         let mut recorder = Recorder::from_result(opened, Duration::from_secs(120));
@@ -364,7 +443,8 @@ mod tests {
             recorder.view().status,
             HistoryStatus::Learning {
                 minutes_left: 2,
-                events: 0
+                events: 0,
+                baseline_full: false,
             }
         );
         let mut snap = empty();

@@ -2,8 +2,9 @@
 
 **Status:** Approved (2026-11-29, D73, all recommendations in §9)
 **Requirements:** FR-006 (approved, D73); PRODUCT.md §7 scope change (D73)
-**Architecture:** ADR-0008 (Accepted, D73): `rusqlite` with the system SQLite, new crate
-`silentwire-history`, pure baseline logic in `silentwire-core::baseline`
+**Architecture:** ADR-0008 (Accepted, D73; amended D74): `rusqlite` with bundled
+SQLite, new crate `silentwire-history`, pure baseline logic in
+`silentwire-core::baseline`
 **Branch:** `m10-history` (from `master` after M9)
 
 ## 1. Why
@@ -46,7 +47,7 @@ Top bar: a new `History` button next to the filters. The status line shows one o
 
 ```
 History: learning, 7 min left     (first 10 minutes after creating or clearing)
-History: on (1,284 events)
+History: on (1284 events)
 History: off (--no-history)
 History: unavailable: the history file is used by another SilentWire window
 ```
@@ -70,7 +71,7 @@ FIRST SEEN        LAST SEEN         SEVERITY  RULE     EXPLANATION
 
 ## 4. Design
 
-### 4.1 Baseline logic (`silentwire-core::baseline`)
+### 4.1 Baseline logic (`silentwire-core::baseline`, as implemented)
 
 ```rust
 pub enum Activity {
@@ -79,56 +80,51 @@ pub enum Activity {
 }
 pub enum Listener { Program(Arc<str>), UnknownProgramOfUser(u32) }
 pub enum Scope { AllInterfaces, Address(IpAddr) }
-
-pub struct Baseline {                          // in memory, loaded from the store
-    seen: HashMap<Activity, Seen>,             // first_seen, last_seen (unix seconds)
-    learning_left: Duration,                   // decreases with monitoring time
-    history_started: SystemTime,
-}
+pub struct Seen { pub first: i64, pub last: i64 }            // Unix seconds
+pub struct Progress { history_started: i64, learning_left: Duration, learning_ended: Option<i64> }
 
 impl Baseline {
-    /// Adds DET-010/DET-011 findings to the snapshot and returns the changes to store.
-    pub fn observe(&mut self, snapshot: &mut Snapshot, now: SystemTime, elapsed: Duration) -> Changes;
+    pub fn new(entries, progress) -> Self;
+    /// Adds DET-010/DET-011 findings and returns what changed.
+    pub fn observe(&mut self, snapshot: &mut Snapshot, now: i64, elapsed: Duration) -> Changes;
+    pub fn take_dirty(&mut self) -> (Vec<(Activity, Seen)>, bool);   // for the store
+    pub fn expire(&mut self, now: i64);                               // 90-day retention
 }
-pub fn program_key(exe: &Executable) -> Option<Arc<str>>;  // strips " (deleted)", normalises /snap/<n>/<rev>/
+pub fn program_key(exe: &Executable) -> Option<Arc<str>>;  // normalises /snap/<n>/<rev>/
 ```
 
 - "Outgoing" reuses `detect::is_incoming` (D50), so DET-010 and DET-004 agree.
 - Learning time counts only while snapshots are taken (`elapsed` since the previous
-  snapshot, capped at 10 s so sleep or suspend does not count).
-- First-seen findings are re-derived on every snapshot from `first_seen` (within 60
-  minutes), so they disappear on their own like other findings.
+  snapshot, capped at 10 s so sleep or suspend does not count). Activity first seen
+  in the snapshot that ends learning counts as learned.
+- First-seen findings are re-derived on every snapshot from `first` (within 10
+  minutes, D75), so they disappear on their own like other findings.
+- At most 20,000 entries (D76); when full, new activity is flagged but not stored.
 
-### 4.2 Store (`silentwire-history`)
+### 4.2 Store (`silentwire-history`, as implemented)
 
-Schema version 1:
-
-```sql
-CREATE TABLE meta     (key TEXT PRIMARY KEY, value TEXT NOT NULL);   -- history_started, learning_left_s
-CREATE TABLE baseline (kind INTEGER NOT NULL, who TEXT NOT NULL, port INTEGER NOT NULL,
-                       scope TEXT NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
-                       PRIMARY KEY (kind, who, port, scope)) WITHOUT ROWID;
-CREATE TABLE events   (id INTEGER PRIMARY KEY, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
-                       rule TEXT NOT NULL, severity TEXT NOT NULL, explanation TEXT NOT NULL);
-CREATE INDEX events_first_seen ON events(first_seen);
-```
+Schema version 1: tables `meta` (history_started, learning_left_s, learning_ended),
+`baseline` (kind, who, port, scope, first_seen, last_seen; WITHOUT ROWID) and `events`
+(id, first_seen, last_seen, rule, severity, explanation), index `events_last_seen`.
 
 ```rust
-pub struct History { /* rusqlite::Connection, open-event map, last flush */ }
+pub fn default_path() -> Result<PathBuf, HistoryError>;   // XDG_DATA_HOME, then HOME
 impl History {
-    pub fn open_default() -> Result<History, HistoryError>;     // path rules from ADR-0008 §4
-    pub fn open_at(path: &Path) -> Result<History, HistoryError>;
-    pub fn load_baseline(&self) -> Result<Baseline, HistoryError>;
-    pub fn record(&mut self, snapshot: &Snapshot, changes: &Changes, now: SystemTime) -> Result<(), HistoryError>;
+    pub fn open(path: &Path, now: i64, learning: Duration) -> Result<(History, Baseline), HistoryError>;
+    pub fn record(&mut self, baseline: &mut Baseline, snapshot: &Snapshot, changes: Changes, now: i64)
+        -> Result<bool, HistoryError>;                    // true: event rows changed
+    pub fn flush(&mut self, baseline: &mut Baseline, now: i64) -> Result<(), HistoryError>;
     pub fn recent_events(&self, limit: usize) -> Result<Vec<Event>, HistoryError>;
-    pub fn apply_retention(&mut self, now: SystemTime) -> Result<(), HistoryError>;
-    pub fn clear(&mut self) -> Result<(), HistoryError>;
+    pub fn clear(&mut self, now: i64, learning: Duration) -> Result<Baseline, HistoryError>;
 }
 ```
 
-- Event tracking: the set of (rule, explanation) seen in the previous snapshot is kept
-  in memory with its row id. New pairs are inserted, continuing pairs get their
-  `last_seen` updated in the batched flush, and vanished pairs are closed.
+- Event tracking: the (rule, explanation) pairs of the previous snapshot are kept in
+  memory with their row ids. New pairs are inserted at once (at most 200 per
+  snapshot, then trimmed to 10,000 in the same transaction, D76); changed last-seen
+  times are written in the next transaction (at most once a minute unless something
+  is new); vanished pairs keep their final last-seen time. Retention runs at open and
+  hourly.
 - `HistoryError` maps to short, fixed messages (no paths or SQL in the UI).
 
 ### 4.3 Desktop app
@@ -136,8 +132,11 @@ impl History {
 - The worker owns `Option<History>` and `Baseline`. After `detect`, it calls
   `baseline.observe`, then `history.record`. Any error sets history to unavailable
   for the session (the status shows why) and drops the store. Monitoring continues.
-- The UI receives the history status and, while the panel is open, the newest 1,000
-  events, refreshed with each snapshot only when they changed. Requests (open panel,
+- The recorder is created on the collector thread (the file is never opened on the
+  UI thread). The UI receives the history status and the newest 1,000 events as
+  display rows with each snapshot; the rows are rebuilt only when stored event rows
+  changed (inserts, last-seen writes about once a minute while events are open,
+  retention), whether or not the panel is open. Requests (open panel,
   clear) go to the worker through the existing channel.
 - "Clear history…" shows a confirmation dialog: "Delete all history and restart
   learning? This cannot be undone."

@@ -20,7 +20,7 @@ use silentwire_core::{
 };
 use silentwire_history::{
     EVENT_RETENTION_SECS, FILE_NAME, FLUSH_INTERVAL_SECS, History, HistoryError, MAX_EVENTS,
-    path_from,
+    MAX_NEW_EVENTS_PER_SNAPSHOT, path_from,
 };
 
 const T0: i64 = 1_796_000_000;
@@ -430,4 +430,175 @@ fn path_follows_xdg_then_home() {
     );
     assert_eq!(path_from(None, some("rel")), None);
     assert_eq!(path_from(None, None), None);
+}
+
+#[test]
+fn a_closed_event_keeps_its_last_sighting() {
+    let root = scratch();
+    let path = history_path(&root);
+    let (mut history, mut baseline) = open(&path, T0);
+    let a = finding(Rule::Det006, "shell");
+    let none = Changes::default();
+    history
+        .record(&mut baseline, &snapshot(vec![a.clone()]), none, T0)
+        .unwrap();
+    // Seen again between two writes, then gone.
+    history
+        .record(&mut baseline, &snapshot(vec![a.clone()]), none, T0 + 2)
+        .unwrap();
+    history
+        .record(&mut baseline, &snapshot(vec![]), none, T0 + 4)
+        .unwrap();
+    assert_eq!(
+        history.recent_events(1).unwrap()[0].last_seen,
+        T0,
+        "not written yet"
+    );
+    history
+        .record(
+            &mut baseline,
+            &snapshot(vec![]),
+            none,
+            T0 + FLUSH_INTERVAL_SECS,
+        )
+        .unwrap();
+    assert_eq!(history.recent_events(1).unwrap()[0].last_seen, T0 + 2);
+
+    // The same through `flush` (window closed).
+    let b = finding(Rule::Det003, "listener");
+    history
+        .record(&mut baseline, &snapshot(vec![b.clone()]), none, T0 + 100)
+        .unwrap();
+    history
+        .record(&mut baseline, &snapshot(vec![b.clone()]), none, T0 + 102)
+        .unwrap();
+    history
+        .record(&mut baseline, &snapshot(vec![]), none, T0 + 104)
+        .unwrap();
+    history.flush(&mut baseline, T0 + 104).unwrap();
+    assert_eq!(history.recent_events(1).unwrap()[0].last_seen, T0 + 102);
+}
+
+#[test]
+fn new_events_are_capped_per_snapshot_and_in_total_at_once() {
+    let root = scratch();
+    let path = history_path(&root);
+    let (mut history, mut baseline) = open(&path, T0);
+    let flood: Vec<Finding> = (0..MAX_NEW_EVENTS_PER_SNAPSHOT + 50)
+        .map(|i| finding(Rule::Det011, &format!("listener {i}")))
+        .collect();
+    history
+        .record(&mut baseline, &snapshot(flood), Changes::default(), T0)
+        .unwrap();
+    assert_eq!(history.event_count(), MAX_NEW_EVENTS_PER_SNAPSHOT as i64);
+    drop(history);
+
+    // Fill to the cap, then one more insert trims at once (not only hourly).
+    {
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        let tx = conn.transaction().unwrap();
+        for i in 0..MAX_EVENTS {
+            tx.execute(
+                "INSERT INTO events (first_seen, last_seen, rule, severity, explanation) \
+                 VALUES (?1, ?1, 'DET-003', 'Info', ?2)",
+                rusqlite::params![T0, format!("e{i}")],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let (mut history, mut baseline) = open(&path, T0 + 1);
+    assert_eq!(history.event_count(), MAX_EVENTS);
+    history
+        .record(
+            &mut baseline,
+            &snapshot(vec![finding(Rule::Det006, "one more")]),
+            Changes::default(),
+            T0 + 2,
+        )
+        .unwrap();
+    assert_eq!(history.event_count(), MAX_EVENTS);
+    assert_eq!(history.recent_events(1).unwrap()[0].explanation, "one more");
+}
+
+#[test]
+fn retention_also_runs_hourly_while_recording() {
+    let root = scratch();
+    let path = history_path(&root);
+    let (mut history, mut baseline) = open(&path, T0);
+    let old = T0 - EVENT_RETENTION_SECS - 10;
+    history
+        .record(
+            &mut baseline,
+            &snapshot(vec![finding(Rule::Det003, "old")]),
+            Changes::default(),
+            old,
+        )
+        .unwrap();
+    assert_eq!(history.event_count(), 1);
+    let changed = history
+        .record(
+            &mut baseline,
+            &snapshot(vec![]),
+            Changes::default(),
+            T0 + 3600,
+        )
+        .unwrap();
+    assert!(changed);
+    assert_eq!(history.event_count(), 0);
+}
+
+#[test]
+fn a_newer_version_file_is_not_changed_at_all() {
+    let root = scratch();
+    let path = history_path(&root);
+    drop(open(&path, T0));
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
+        conn.pragma_update(None, "user_version", 2).unwrap();
+    }
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(
+        History::open(&path, T0, LEARN).unwrap_err(),
+        HistoryError::NewerSchema
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(!path.with_extension("sqlite3-wal").exists());
+}
+
+#[test]
+fn unexpected_schema_objects_count_as_damaged() {
+    let root = scratch();
+    let path = history_path(&root);
+    drop(open(&path, T0));
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER t AFTER INSERT ON events BEGIN DELETE FROM baseline; END;",
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        History::open(&path, T0, LEARN).unwrap_err(),
+        HistoryError::Damaged
+    );
+}
+
+#[test]
+fn oversized_texts_are_cut_when_read() {
+    let root = scratch();
+    let path = history_path(&root);
+    drop(open(&path, T0));
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO events (first_seen, last_seen, rule, severity, explanation) \
+             VALUES (?1, ?1, 'DET-003', 'Info', ?2)",
+            rusqlite::params![T0, "x".repeat(1_000_000)],
+        )
+        .unwrap();
+    }
+    let (history, _) = open(&path, T0);
+    assert_eq!(history.recent_events(1).unwrap()[0].explanation.len(), 4000);
 }

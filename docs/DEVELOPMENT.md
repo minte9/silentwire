@@ -53,6 +53,8 @@ first failure.
   non-test code; `missing_docs` warns (an error under `-D warnings`).
 - The toolchain version is pinned in `rust-toolchain.toml`; changing it requires
   approval.
+- Building needs a C compiler (`gcc`, from `build-essential`) since M10: the bundled
+  SQLite is compiled from C source (ADR-0008, D74).
 
 Notes:
 
