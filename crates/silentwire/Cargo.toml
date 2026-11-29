@@ -15,6 +15,7 @@ silentwire-helper = { path = "../silentwire-helper" }
 # renderer, X11 only, bundled fonts; no accessibility support (D37).
 eframe = { version = "0.37", default-features = false, features = ["glow", "x11", "default_fonts"] }
 egui_extras = { version = "0.37", default-features = false }
+silentwire-history = { path = "../silentwire-history" }
 
 [lints]
 workspace = true

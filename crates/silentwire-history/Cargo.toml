@@ -1,0 +1,18 @@
+[package]
+name = "silentwire-history"
+description = "SilentWire local history store (FR-006, ADR-0008)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+silentwire-core = { path = "../silentwire-core" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }

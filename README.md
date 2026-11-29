@@ -18,11 +18,11 @@ Building needs the development setup described under "Building and Checking" bel
 `desktop-file-utils`).
 
 ```bash
-scripts/build-deb.sh               # builds and verifies target/deb/silentwire_0.3.0_amd64.deb
-dpkg-deb -I target/deb/silentwire_0.3.0_amd64.deb      # review before installing:
-dpkg-deb -c target/deb/silentwire_0.3.0_amd64.deb      # package info and file list
-(cd target/deb && sha256sum -c silentwire_0.3.0_amd64.deb.sha256)  # unchanged since build
-sudo apt install ./target/deb/silentwire_0.3.0_amd64.deb
+scripts/build-deb.sh               # builds and verifies target/deb/silentwire_0.4.0_amd64.deb
+dpkg-deb -I target/deb/silentwire_0.4.0_amd64.deb      # review before installing:
+dpkg-deb -c target/deb/silentwire_0.4.0_amd64.deb      # package info and file list
+(cd target/deb && sha256sum -c silentwire_0.4.0_amd64.deb.sha256)  # unchanged since build
+sudo apt install ./target/deb/silentwire_0.4.0_amd64.deb
 ```
 
 Start **SilentWire** from the application menu (or run `silentwire`). It runs as your
@@ -55,7 +55,7 @@ It runs as your normal user and refreshes every 2 seconds. The filter bar narrow
 list by protocol, IP version, state and loopback, and the search field finds process
 names, PIDs, users, UIDs, addresses and ports. The FLAG column marks connections
 flagged for review (hover for the explanation); "Flagged only" shows just those.
-Rules DET-001 to DET-009 (see `docs/REQUIREMENTS.md`, FR-003) cover programs in
+Rules DET-001 to DET-011 (see `docs/REQUIREMENTS.md`, FR-003) cover programs in
 temporary or hidden home directories, deleted program files, listeners on all
 interfaces, uncommon public ports, many remote addresses, network connections used as
 a program's standard input or output (remote shells), shells and netcat with network
@@ -66,6 +66,18 @@ Hovering over a process also explains common Ubuntu programs (for example
 only when the program runs its usually installed file; otherwise it is marked as not
 verified (identified by name only, a different or replaced file) or as an "unexpected
 location".
+
+**History (FR-006).** SilentWire remembers which programs use the network and which
+ports are opened for listening. During the first 10 minutes of monitoring it only learns;
+after that, a program using the network for the first time (DET-010) or a new
+listening port (DET-011) is flagged as Info. Every flag is also recorded: the
+`History` button shows recorded flags, newest first, with times in UTC. Everything
+stays in one private file, `~/.local/share/silentwire/history.sqlite3` (only your user
+can read it). Flags are kept for 30 days (at most 10,000) and the list of known
+programs and listeners for 90 days after last use. `Clear history…` deletes everything
+and restarts learning; deleting the `~/.local/share/silentwire` folder does the same.
+`silentwire --no-history` runs without creating or writing the file.
+
 Tested in GNOME on X11 (Ubuntu 20.04).
 
 ## Building and Checking (development)

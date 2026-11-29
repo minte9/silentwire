@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use silentwire_core::Snapshot;
 
 use crate::helper::{HelperCommand, HelperState};
+use crate::history::{HistoryView, Recorder};
 use crate::view::{self, Prepared};
 
 /// Something that produces snapshots; the application's
@@ -38,6 +39,16 @@ pub struct Published {
     pub prepared: Arc<Prepared>,
     /// The helper's state after this snapshot (FR-004).
     pub helper: HelperState,
+    /// History status and newest events after this snapshot (FR-006).
+    pub history: HistoryView,
+}
+
+/// A request from the window to the collector thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Helper(HelperCommand),
+    /// Delete all history and restart learning (FR-006).
+    ClearHistory,
 }
 
 type Slot = Arc<Mutex<Option<Published>>>;
@@ -46,7 +57,7 @@ type Slot = Arc<Mutex<Option<Published>>>;
 pub struct Worker {
     slot: Slot,
     /// Commands for the source; dropping the sender stops the thread.
-    commands: Option<Sender<HelperCommand>>,
+    commands: Option<Sender<Command>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -54,35 +65,46 @@ impl Worker {
     /// Starts the thread. It takes the first snapshot immediately, then one every
     /// `interval`, measured from the start of the previous snapshot. A command from
     /// [`Worker::send`] is handed to the source and followed by an immediate snapshot,
-    /// so the window reflects it without waiting for the next interval.
+    /// so the window reflects it without waiting for the next interval. The recorder
+    /// (FR-006) is created by `recorder` as the thread's first step, so the history
+    /// file is never opened on the UI thread (ADR-0008 §3); it then updates the
+    /// baseline and history after each snapshot.
     pub fn start(
         mut source: impl SnapshotSource,
+        recorder: impl FnOnce() -> Recorder + Send + 'static,
         interval: Duration,
         notify: impl Fn() + Send + 'static,
     ) -> io::Result<Worker> {
         let slot: Slot = Arc::new(Mutex::new(None));
-        let (command_tx, command_rx) = mpsc::channel::<HelperCommand>();
+        let (command_tx, command_rx) = mpsc::channel::<Command>();
         let thread_slot = Arc::clone(&slot);
         let handle = std::thread::Builder::new()
             .name("silentwire-collector".into())
             .spawn(move || {
+                let mut recorder = recorder();
                 let mut sequence = 0u64;
                 loop {
                     let started = Instant::now();
-                    let prepared = Arc::new(view::prepare(&source.snapshot()));
+                    let mut snapshot = source.snapshot();
+                    recorder.process(&mut snapshot);
+                    let prepared = Arc::new(view::prepare(&snapshot));
+                    drop(snapshot);
                     sequence += 1;
                     let helper = source.helper_state();
+                    let history = recorder.view();
                     *thread_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Published {
                         sequence,
                         prepared,
                         helper,
+                        history,
                     });
                     notify();
                     let wait = interval.saturating_sub(started.elapsed());
                     // A dropped sender ends the loop immediately.
                     match command_rx.recv_timeout(wait) {
                         Err(RecvTimeoutError::Timeout) => continue,
-                        Ok(command) => source.command(command),
+                        Ok(Command::Helper(command)) => source.command(command),
+                        Ok(Command::ClearHistory) => recorder.clear(),
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
@@ -96,6 +118,16 @@ impl Worker {
 
     /// Passes a "show all processes" command to the collector thread.
     pub fn send(&self, command: HelperCommand) {
+        self.send_command(Command::Helper(command));
+    }
+
+    /// Asks the collector thread to delete all history (FR-006); the next snapshot
+    /// follows immediately.
+    pub fn clear_history(&self) {
+        self.send_command(Command::ClearHistory);
+    }
+
+    fn send_command(&self, command: Command) {
         if let Some(commands) = &self.commands {
             // If the thread has ended, the problem is already shown as stalled.
             let _ = commands.send(command);
@@ -165,6 +197,7 @@ mod tests {
         let n = Arc::clone(&notified);
         let worker = Worker::start(
             Counting(Arc::clone(&calls)),
+            Recorder::disabled,
             Duration::from_secs(3600),
             move || {
                 n.fetch_add(1, Ordering::SeqCst);
@@ -184,6 +217,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let worker = Worker::start(
             Counting(Arc::clone(&calls)),
+            Recorder::disabled,
             Duration::from_millis(20),
             || {},
         )
@@ -215,8 +249,13 @@ mod tests {
         let interval = Duration::from_millis(100);
         let collect_time = Duration::from_millis(40);
         let starts = Arc::new(Mutex::new(Vec::new()));
-        let worker =
-            Worker::start(Timed(Arc::clone(&starts), collect_time), interval, || {}).unwrap();
+        let worker = Worker::start(
+            Timed(Arc::clone(&starts), collect_time),
+            Recorder::disabled,
+            interval,
+            || {},
+        )
+        .unwrap();
         assert!(wait_until(Duration::from_secs(10), || starts
             .lock()
             .unwrap()
@@ -238,6 +277,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let worker = Worker::start(
             Counting(Arc::clone(&calls)),
+            Recorder::disabled,
             Duration::from_secs(3600),
             || {},
         )
@@ -260,7 +300,13 @@ mod tests {
                 panic!("simulated collector failure");
             }
         }
-        let worker = Worker::start(Panicking, Duration::from_millis(10), || {}).unwrap();
+        let worker = Worker::start(
+            Panicking,
+            Recorder::disabled,
+            Duration::from_millis(10),
+            || {},
+        )
+        .unwrap();
         assert!(wait_until(Duration::from_secs(5), || !worker.is_running()));
         assert!(worker.latest().is_none());
     }
@@ -288,6 +334,7 @@ mod tests {
         let commands = Arc::new(Mutex::new(Vec::new()));
         let worker = Worker::start(
             Recording(Arc::clone(&commands), HelperState::Off),
+            Recorder::disabled,
             Duration::from_secs(3600),
             || {},
         )
@@ -304,5 +351,81 @@ mod tests {
                 |p| p.sequence == 2 && p.helper == HelperState::Starting
             )));
         assert_eq!(*commands.lock().unwrap(), vec![HelperCommand::Start]);
+    }
+
+    #[test]
+    fn clear_history_reaches_the_recorder() {
+        use silentwire_core::{
+            Finding, IpFamily, Owner, Processes, Protocol, Rule, Severity, State,
+        };
+        /// One finding in the first snapshot only.
+        struct Once(bool);
+        impl SnapshotSource for Once {
+            fn snapshot(&mut self) -> Snapshot {
+                let findings = if std::mem::replace(&mut self.0, false) {
+                    vec![Finding {
+                        rule: Rule::Det003,
+                        severity: Severity::Info,
+                        explanation: "listener".into(),
+                    }]
+                } else {
+                    vec![]
+                };
+                Snapshot {
+                    sockets: vec![silentwire_core::Socket {
+                        protocol: Protocol::Tcp,
+                        family: IpFamily::V4,
+                        local: "10.0.0.2:5".parse().unwrap(),
+                        remote: None,
+                        state: State::Listen,
+                        owner: Owner::Unknown,
+                        inode: Some(1),
+                        processes: Processes::Unobserved,
+                        findings,
+                    }],
+                    sources: vec![],
+                    process_scan: ProcessScan::default(),
+                    system_scan: None,
+                }
+            }
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "silentwire-worker-{}-{nanos:09}",
+            std::process::id()
+        ));
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)
+            .unwrap();
+        let path = dir.join("silentwire").join(silentwire_history::FILE_NAME);
+        let factory_path = path.clone();
+        let worker = Worker::start(
+            Once(true),
+            move || {
+                Recorder::from_result(
+                    silentwire_history::History::open(
+                        &factory_path,
+                        crate::history::unix_now(),
+                        Duration::ZERO,
+                    ),
+                    Duration::ZERO,
+                )
+            },
+            Duration::from_secs(3600),
+            || {},
+        )
+        .unwrap();
+        assert!(wait_until(Duration::from_secs(5), || worker
+            .latest()
+            .is_some_and(|p| p.history.rows.len() == 1)));
+        worker.clear_history();
+        assert!(wait_until(Duration::from_secs(5), || worker
+            .latest()
+            .is_some_and(|p| p.sequence == 2 && p.history.rows.is_empty())));
+        drop(worker);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

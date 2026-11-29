@@ -14,6 +14,7 @@ use silentwire_core::filter::{Filter, StateCategory};
 
 use crate::frame_stats::FrameStats;
 use crate::helper::{HelperCommand, HelperSession, HelperState, LiveSource};
+use crate::history::{HistoryRow, HistoryStatus, HistoryView, Recorder};
 use crate::view::{self, Cell, Prepared, Row};
 use crate::worker::Worker;
 use silentwire_core::Severity;
@@ -36,12 +37,28 @@ const ACTIVE_HINT: &str = "A separate helper with elevated rights is reading whi
 process owns each connection. It only reads this information, sends nothing anywhere \
 and changes nothing. Click Stop to end it.";
 
+const HISTORY_HINT: &str = "Flags recorded on this computer, newest first (times in UTC). \
+Flags are kept for 30 days, and the list of programs and listening ports seen so far for \
+90 days after their last use, in a private file in your home folder. Nothing is sent \
+anywhere.";
+
+const CLEAR_QUESTION: &str = "Delete all history and restart learning? Recorded flags and \
+the list of programs and listeners seen so far are removed. This cannot be undone.";
+
+/// Start options from the command line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// `--no-history`: no history file is created, opened or written (FR-006).
+    pub no_history: bool,
+}
+
 /// The snapshot currently shown.
 struct Shown {
     sequence: u64,
     applied_at: Instant,
     prepared: Arc<Prepared>,
     helper: HelperState,
+    history: HistoryView,
 }
 
 pub struct SilentWireApp {
@@ -58,14 +75,29 @@ pub struct SilentWireApp {
     search_input: String,
     /// Rows passing the filter (recomputed only when snapshot or filter change).
     visible: view::VisibleRows,
+    /// The History view is open (FR-006).
+    show_history: bool,
+    /// The "Clear history" confirmation is open.
+    confirm_clear: bool,
 }
 
 impl SilentWireApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, options: Options) -> Self {
         let ctx = cc.egui_ctx.clone();
         let source = LiveSource::new(Collector::new(), HelperSession::installed());
-        let worker = Worker::start(source, REFRESH_INTERVAL, move || ctx.request_repaint())
-            .map_err(|e| e.to_string());
+        // The history is opened on the collector thread (ADR-0008 §3).
+        let no_history = options.no_history;
+        let recorder = move || {
+            if no_history {
+                Recorder::disabled()
+            } else {
+                Recorder::open_default()
+            }
+        };
+        let worker = Worker::start(source, recorder, REFRESH_INTERVAL, move || {
+            ctx.request_repaint()
+        })
+        .map_err(|e| e.to_string());
         SilentWireApp {
             started: Instant::now(),
             worker,
@@ -75,6 +107,8 @@ impl SilentWireApp {
             filter: Filter::default(),
             search_input: String::new(),
             visible: view::VisibleRows::default(),
+            show_history: false,
+            confirm_clear: false,
         }
     }
 
@@ -97,6 +131,7 @@ impl SilentWireApp {
             applied_at: Instant::now(),
             prepared: latest.prepared,
             helper: latest.helper,
+            history: latest.history,
         });
         if let Some(report) = self
             .frame_stats
@@ -173,7 +208,55 @@ impl SilentWireApp {
                 self.filter = Filter::default();
                 self.search_input.clear();
             }
+            ui.separator();
+            ui.toggle_value(&mut self.show_history, "History")
+                .on_hover_text(HISTORY_HINT);
         });
+    }
+
+    /// The History view (FR-006): recorded flags, newest first, and Clear history.
+    fn history_panel(&mut self, ui: &mut egui::Ui, history: &HistoryView) {
+        ui.horizontal(|ui| {
+            ui.strong("History");
+            ui.label(history.status.text());
+            let clear = egui::Button::new("Clear history…");
+            if ui.add_enabled(history.status.is_active(), clear).clicked() {
+                self.confirm_clear = true;
+            }
+        });
+        match &history.status {
+            HistoryStatus::Off | HistoryStatus::Unavailable(_) => {}
+            _ if history.rows.is_empty() => {
+                ui.label("Nothing recorded yet.");
+            }
+            _ => history_table(ui, &history.rows),
+        }
+    }
+
+    /// Confirmation before deleting all history.
+    fn clear_confirmation(&mut self, ctx: &egui::Context) {
+        if !self.confirm_clear {
+            return;
+        }
+        let modal = egui::Modal::new(egui::Id::unique("clear-history")).show(ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.label(CLEAR_QUESTION);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Delete history").clicked() {
+                    if let Ok(worker) = &self.worker {
+                        worker.clear_history();
+                    }
+                    self.confirm_clear = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_clear = false;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.confirm_clear = false;
+        }
     }
 
     /// "Show all processes" controls (FR-004): what is shown depends on the helper's
@@ -267,6 +350,68 @@ fn flag(ui: &mut egui::Ui, row: &Row) {
     }
 }
 
+fn history_table(ui: &mut egui::Ui, rows: &[HistoryRow]) {
+    TableBuilder::new(ui)
+        .id_salt("history-table")
+        .striped(true)
+        .resizable(true)
+        .column(Column::exact(150.0).clip(true))
+        .column(Column::exact(150.0).clip(true))
+        .column(Column::exact(70.0).clip(true))
+        .column(Column::exact(70.0).clip(true))
+        .column(Column::remainder().at_least(120.0).clip(true))
+        .header(ROW_HEIGHT + 4.0, |mut header| {
+            for title in [
+                "FIRST SEEN (UTC)",
+                "LAST SEEN (UTC)",
+                "SEVERITY",
+                "RULE",
+                "EXPLANATION",
+            ] {
+                header.col(|ui| {
+                    ui.strong(title);
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(ROW_HEIGHT, rows.len(), |mut table_row| {
+                let Some(row) = rows.get(table_row.index()) else {
+                    return;
+                };
+                table_row.col(|ui| {
+                    short_label(ui, &row.first_seen);
+                });
+                table_row.col(|ui| {
+                    short_label(ui, &row.last_seen);
+                });
+                table_row.col(|ui| {
+                    let color = match row.severity {
+                        Some(Severity::Warning) => ui.visuals().warn_fg_color,
+                        Some(Severity::Info) => ui.visuals().hyperlink_color,
+                        None => ui.visuals().text_color(),
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(row.severity_text.as_str()).color(color),
+                        )
+                        .truncate(),
+                    );
+                });
+                table_row.col(|ui| {
+                    short_label(ui, &row.rule);
+                });
+                table_row.col(|ui| {
+                    ui.add(
+                        egui::Label::new(row.explanation.as_str())
+                            .truncate()
+                            .show_tooltip_when_elided(false),
+                    )
+                    .on_hover_text(row.explanation.as_str());
+                });
+            });
+        });
+}
+
 fn table(ui: &mut egui::Ui, rows: &[Row], visible: &[usize]) {
     TableBuilder::new(ui)
         .striped(true)
@@ -354,6 +499,12 @@ impl eframe::App for SilentWireApp {
                         shown.prepared.status.summary,
                         view::updated_text(shown.applied_at.elapsed())
                     ));
+                    let status = &shown.history.status;
+                    if let HistoryStatus::Unavailable(_) = status {
+                        ui.label(warning_text(ui, &status.text()));
+                    } else {
+                        ui.label(status.text());
+                    }
                     self.helper_controls(ui, &shown.helper);
                 }
                 None if problem.is_none() => {
@@ -363,6 +514,19 @@ impl eframe::App for SilentWireApp {
             }
             ui.add_space(2.0);
         });
+
+        if self.show_history
+            && let Some(history) = self.shown.as_ref().map(|s| s.history.clone())
+        {
+            egui::Panel::bottom("history")
+                .resizable(true)
+                .default_size(260.0)
+                .show(ui, |ui| {
+                    ui.add_space(4.0);
+                    self.history_panel(ui, &history);
+                });
+        }
+        self.clear_confirmation(ui.ctx());
 
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(shown) = &self.shown {

@@ -313,6 +313,112 @@ checking.
 
 ---
 
+## FR-006 — Local History and First-Seen Detection
+
+**Priority:** Should have
+
+**Status:** Approved (2026-11-29, D73; learning and finding window 10 minutes, D75)
+
+### User Story
+
+As an Ubuntu user, I want SilentWire to remember what normally uses the network on my
+computer and to keep a record of flagged activity, so that I am told when something
+new appears and can review flags I missed while not looking at the window.
+
+### Acceptance Criteria — Storage
+
+- History is kept in one local SQLite file, `$XDG_DATA_HOME/silentwire/history.sqlite3`
+  (default `~/.local/share/silentwire/history.sqlite3`). The directory is created with
+  mode 0700 and the file with mode 0600. Nothing is transmitted anywhere. The
+  privileged helper (FR-004) never reads or writes it.
+- Exactly this is stored, nothing else:
+  - **Baseline:** for each known activity, the program key (see below), the kind of
+    activity (outgoing connection, or TCP listener with port and scope), and the times
+    it was first and last seen.
+  - **Event log:** for each finding, the times it was first and last seen, its rule,
+    severity and explanation. Explanations contain process names, PIDs, paths,
+    addresses and ports exactly as the window showed them.
+  - Not stored: connection lists, snapshots, or anything about connections that were
+    not flagged.
+- **Retention:** events older than 30 days are deleted, and at most 10,000 events are
+  kept (oldest deleted first). Baseline entries not seen for 90 days are deleted.
+  Retention runs at start and then every hour; the 10,000 limit is also applied
+  whenever events are added.
+- **Limits (D76):** at most 20,000 baseline entries (when full, new activity is still
+  flagged but no longer remembered, and the window says so) and at most 200 new
+  events per snapshot.
+- The user can clear all history (events and baseline) from the window after a
+  confirmation. Deleted data is overwritten in the file (`secure_delete`), the file is
+  compacted, and learning starts again.
+- Starting SilentWire with `--no-history` disables history for that run: no file is
+  created, opened or written, and DET-010/DET-011 do not apply.
+- If the history cannot be opened or written (permissions, disk full, damaged file,
+  newer schema, locked by another instance), monitoring and detection continue
+  without it. The window says that history is unavailable and why. SilentWire never
+  deletes or replaces the file on its own.
+
+### Acceptance Criteria — Event Log
+
+- A finding of any rule is recorded once when it appears. While it stays, its
+  last-seen time is updated. If it disappears and appears again, that is a new event.
+  A finding is identified by its rule and explanation text.
+- The window has a History view: newest first, with columns First seen, Last seen,
+  Severity, Rule and Explanation (escaped like all other untrusted text). It shows the
+  newest 1,000 events.
+
+### Acceptance Criteria — First-Seen Rules
+
+- **Program key:** the executable path of an observable process, with ` (deleted)`
+  removed and a snap revision segment replaced (`/snap/<name>/<revision>/…` becomes
+  `/snap/<name>/*/…`) so that snap updates are not "new". A process whose executable
+  path is unknown has no program key.
+- **Learning:** when the history is created or cleared, the first 10 minutes of
+  monitoring (time with SilentWire running) only build the baseline. DET-010 and
+  DET-011 do not fire during learning. The window shows that learning is in progress
+  and the minutes left.
+- A first-seen finding stays on its socket while the socket exists, for at most 10
+  minutes after the activity was first seen. After that the activity is simply part
+  of the baseline.
+
+| ID | Severity | Condition | Applies to | Example explanation |
+|---|---|---|---|---|
+| DET-010 | Info | After learning, an observable process with a program key has an established **outgoing** TCP connection (as in DET-004) to a non-loopback address, and that program key has never had one before. | That program's outgoing connections | "Program `/opt/x/x` (process `x`, PID 1234) is using the network for the first time since history started on 2026-11-29." |
+| DET-011 | Info | After learning, a TCP socket listens on a non-loopback address (all interfaces or a specific one), and this combination of listener, port and scope has never been seen before. The listener is the program key, or, if the process is not observable or its executable path is unknown, the owning user (e.g. "an unknown program of user `root`"). | That listening socket | "Program `/usr/bin/python3.8` (process `python3`, PID 4321) listens on port 8000 on all interfaces for the first time since history started on 2026-11-29." |
+
+### Out of Scope
+
+- Remembering remote addresses or remote ports per program (a destination history).
+- Allow or deny lists edited by the user, export of the history, statistics.
+- Notifications and background monitoring (D10): history grows only while the window
+  is open.
+- Encryption of the history file.
+
+### Known Limitations
+
+- History and first-seen detection work only while SilentWire runs. Snapshot polling
+  misses connections shorter than the refresh interval (FR-001).
+- Anything that runs during learning becomes part of the baseline, including
+  unwanted software already present.
+- The program key is a path. All scripts run by one interpreter (`python3`, `node`,
+  `bash`) share one key. A program installed at a new path counts as new; a different
+  file at a known path does not.
+- Anyone using the same user account can read, change or delete the history; it is
+  not tamper-proof.
+- The event log stores addresses that appeared in explanations (DET-004, DET-006,
+  DET-007): this is a partial record of past connections, kept for up to 30 days.
+- Changing the system clock affects retention and learning times.
+- A finding that is still present when SilentWire starts again is recorded as a new
+  event (one per session).
+- Programs running as the same user can change the history, for example to make a
+  program count as already known so that DET-010/DET-011 never fire for it.
+- "Clear history" overwrites the content inside the history file and its write-ahead
+  log. Copies the file system keeps elsewhere (SSD wear levelling, journals,
+  snapshots, backups) are outside SilentWire's control.
+- Another local user can open many listeners to fill the baseline (D76); new activity
+  is then flagged but no longer remembered.
+
+---
+
 ## Non-Functional Requirements — Performance and Privacy
 
 **Status:** Approved (2026-11-27); NFR-003, NFR-004 revised and NFR-007 added after M3

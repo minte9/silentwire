@@ -53,6 +53,8 @@ first failure.
   non-test code; `missing_docs` warns (an error under `-D warnings`).
 - The toolchain version is pinned in `rust-toolchain.toml`; changing it requires
   approval.
+- Building needs a C compiler (`gcc`, from `build-essential`) since M10: the bundled
+  SQLite is compiled from C source (ADR-0008, D74).
 
 Notes:
 
@@ -121,18 +123,18 @@ milestone completion report.
 
 ```bash
 scripts/build-deb.sh                                       # checks, build, verification
-(cd target/deb && sha256sum -c silentwire_0.3.0_amd64.deb.sha256)   # expect: OK
-dpkg-deb -I target/deb/silentwire_0.3.0_amd64.deb         # control: no maintainer scripts
-dpkg-deb -c target/deb/silentwire_0.3.0_amd64.deb         # 10 files, all root/root
+(cd target/deb && sha256sum -c silentwire_0.4.0_amd64.deb.sha256)   # expect: OK
+dpkg-deb -I target/deb/silentwire_0.4.0_amd64.deb         # control: no maintainer scripts
+dpkg-deb -c target/deb/silentwire_0.4.0_amd64.deb         # 10 files, all root/root
 ```
 
 ### 5.2 Install and use
 
 ```bash
-sudo apt install ./target/deb/silentwire_0.3.0_amd64.deb
+sudo apt install ./target/deb/silentwire_0.4.0_amd64.deb
 # A rebuilt package with the same version (test builds keep the version) is skipped by
 # apt ("already the newest version"); close SilentWire, then force it:
-sudo apt install --reinstall ./target/deb/silentwire_0.3.0_amd64.deb
+sudo apt install --reinstall ./target/deb/silentwire_0.4.0_amd64.deb
 dpkg --verify silentwire && echo "installed files match the package"
 ```
 

@@ -4,13 +4,14 @@ members = [
     "crates/silentwire-core",
     "crates/silentwire-helper",
     "crates/silentwire-probe",
+    "crates/silentwire-history",
     "crates/silentwire",
 ]
 # Technical spikes are separate workspaces and never part of the product build.
 exclude = ["spikes"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"

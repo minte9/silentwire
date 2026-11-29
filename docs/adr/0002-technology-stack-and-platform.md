@@ -27,7 +27,7 @@ Options considered:
 - **Language:** Rust for all components.
 - **User interface:** a native pure-Rust GUI toolkit (option C). Tauri, Svelte, and
   TypeScript are not used. The specific toolkit is egui/eframe (ADR-0003).
-- **Persistence:** SQLite is deferred until a requirement needs stored data.
+- **Persistence:** SQLite is deferred until a requirement needs stored data. *(Since M10: FR-006 uses SQLite, see ADR-0008.)*
 - **Minimum supported platform:** Ubuntu 20.04 LTS, amd64.
 
 ## Consequences

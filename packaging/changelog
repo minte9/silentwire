@@ -1,3 +1,12 @@
+silentwire (0.4.0) focal; urgency=low
+
+  * Local history (FR-006): recorded flags in a History view, kept for 30
+    days in a private file; first-seen detection of programs using the
+    network (DET-010) and new listening ports (DET-011) after a 10-minute
+    learning period; Clear history; --no-history option.
+
+ -- minte9 <noreply@localhost>  Sun, 29 Nov 2026 00:00:00 +0000
+
 silentwire (0.3.0) focal; urgency=low
 
   * Four new detection rules (FR-003): network connections used as a

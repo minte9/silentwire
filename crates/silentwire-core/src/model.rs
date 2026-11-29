@@ -224,6 +224,10 @@ pub enum Rule {
     Det008,
     /// Known program name at an unexpected path.
     Det009,
+    /// Program using the network for the first time (FR-006).
+    Det010,
+    /// New listener on a non-loopback address (FR-006).
+    Det011,
 }
 
 impl Rule {
@@ -239,6 +243,8 @@ impl Rule {
             Rule::Det007 => "DET-007",
             Rule::Det008 => "DET-008",
             Rule::Det009 => "DET-009",
+            Rule::Det010 => "DET-010",
+            Rule::Det011 => "DET-011",
         }
     }
 }
