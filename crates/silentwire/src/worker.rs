@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use silentwire_core::Snapshot;
 
 use crate::helper::{HelperCommand, HelperState};
+use crate::history::{HistoryView, Recorder};
 use crate::view::{self, Prepared};
 
 /// Something that produces snapshots; the application's
@@ -38,6 +39,16 @@ pub struct Published {
     pub prepared: Arc<Prepared>,
     /// The helper's state after this snapshot (FR-004).
     pub helper: HelperState,
+    /// History status and newest events after this snapshot (FR-006).
+    pub history: HistoryView,
+}
+
+/// A request from the window to the collector thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Helper(HelperCommand),
+    /// Delete all history and restart learning (FR-006).
+    ClearHistory,
 }
 
 type Slot = Arc<Mutex<Option<Published>>>;
@@ -46,7 +57,7 @@ type Slot = Arc<Mutex<Option<Published>>>;
 pub struct Worker {
     slot: Slot,
     /// Commands for the source; dropping the sender stops the thread.
-    commands: Option<Sender<HelperCommand>>,
+    commands: Option<Sender<Command>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -54,14 +65,16 @@ impl Worker {
     /// Starts the thread. It takes the first snapshot immediately, then one every
     /// `interval`, measured from the start of the previous snapshot. A command from
     /// [`Worker::send`] is handed to the source and followed by an immediate snapshot,
-    /// so the window reflects it without waiting for the next interval.
+    /// so the window reflects it without waiting for the next interval. The `recorder`
+    /// updates the baseline and history after each snapshot (FR-006).
     pub fn start(
         mut source: impl SnapshotSource,
+        mut recorder: Recorder,
         interval: Duration,
         notify: impl Fn() + Send + 'static,
     ) -> io::Result<Worker> {
         let slot: Slot = Arc::new(Mutex::new(None));
-        let (command_tx, command_rx) = mpsc::channel::<HelperCommand>();
+        let (command_tx, command_rx) = mpsc::channel::<Command>();
         let thread_slot = Arc::clone(&slot);
         let handle = std::thread::Builder::new()
             .name("silentwire-collector".into())
@@ -69,20 +82,26 @@ impl Worker {
                 let mut sequence = 0u64;
                 loop {
                     let started = Instant::now();
-                    let prepared = Arc::new(view::prepare(&source.snapshot()));
+                    let mut snapshot = source.snapshot();
+                    recorder.process(&mut snapshot);
+                    let prepared = Arc::new(view::prepare(&snapshot));
+                    drop(snapshot);
                     sequence += 1;
                     let helper = source.helper_state();
+                    let history = recorder.view();
                     *thread_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Published {
                         sequence,
                         prepared,
                         helper,
+                        history,
                     });
                     notify();
                     let wait = interval.saturating_sub(started.elapsed());
                     // A dropped sender ends the loop immediately.
                     match command_rx.recv_timeout(wait) {
                         Err(RecvTimeoutError::Timeout) => continue,
-                        Ok(command) => source.command(command),
+                        Ok(Command::Helper(command)) => source.command(command),
+                        Ok(Command::ClearHistory) => recorder.clear(),
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
@@ -96,6 +115,16 @@ impl Worker {
 
     /// Passes a "show all processes" command to the collector thread.
     pub fn send(&self, command: HelperCommand) {
+        self.send_command(Command::Helper(command));
+    }
+
+    /// Asks the collector thread to delete all history (FR-006); the next snapshot
+    /// follows immediately.
+    pub fn clear_history(&self) {
+        self.send_command(Command::ClearHistory);
+    }
+
+    fn send_command(&self, command: Command) {
         if let Some(commands) = &self.commands {
             // If the thread has ended, the problem is already shown as stalled.
             let _ = commands.send(command);
@@ -165,6 +194,7 @@ mod tests {
         let n = Arc::clone(&notified);
         let worker = Worker::start(
             Counting(Arc::clone(&calls)),
+            Recorder::disabled(),
             Duration::from_secs(3600),
             move || {
                 n.fetch_add(1, Ordering::SeqCst);
@@ -184,6 +214,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let worker = Worker::start(
             Counting(Arc::clone(&calls)),
+            Recorder::disabled(),
             Duration::from_millis(20),
             || {},
         )
@@ -215,8 +246,13 @@ mod tests {
         let interval = Duration::from_millis(100);
         let collect_time = Duration::from_millis(40);
         let starts = Arc::new(Mutex::new(Vec::new()));
-        let worker =
-            Worker::start(Timed(Arc::clone(&starts), collect_time), interval, || {}).unwrap();
+        let worker = Worker::start(
+            Timed(Arc::clone(&starts), collect_time),
+            Recorder::disabled(),
+            interval,
+            || {},
+        )
+        .unwrap();
         assert!(wait_until(Duration::from_secs(10), || starts
             .lock()
             .unwrap()
@@ -238,6 +274,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let worker = Worker::start(
             Counting(Arc::clone(&calls)),
+            Recorder::disabled(),
             Duration::from_secs(3600),
             || {},
         )
@@ -260,7 +297,13 @@ mod tests {
                 panic!("simulated collector failure");
             }
         }
-        let worker = Worker::start(Panicking, Duration::from_millis(10), || {}).unwrap();
+        let worker = Worker::start(
+            Panicking,
+            Recorder::disabled(),
+            Duration::from_millis(10),
+            || {},
+        )
+        .unwrap();
         assert!(wait_until(Duration::from_secs(5), || !worker.is_running()));
         assert!(worker.latest().is_none());
     }
@@ -288,6 +331,7 @@ mod tests {
         let commands = Arc::new(Mutex::new(Vec::new()));
         let worker = Worker::start(
             Recording(Arc::clone(&commands), HelperState::Off),
+            Recorder::disabled(),
             Duration::from_secs(3600),
             || {},
         )

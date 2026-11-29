@@ -1,8 +1,8 @@
 # M10 — Local History and First-Seen Detection: Implementation Plan
 
-**Status:** Draft, for Product Owner approval
-**Requirements:** FR-006 (Draft); PRODUCT.md §7 scope change (Draft)
-**Architecture:** ADR-0008 (Proposed): `rusqlite` with the system SQLite, new crate
+**Status:** Approved (2026-11-29, D73, all recommendations in §9)
+**Requirements:** FR-006 (approved, D73); PRODUCT.md §7 scope change (D73)
+**Architecture:** ADR-0008 (Accepted, D73): `rusqlite` with the system SQLite, new crate
 `silentwire-history`, pure baseline logic in `silentwire-core::baseline`
 **Branch:** `m10-history` (from `master` after M9)
 

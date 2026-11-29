@@ -1,10 +1,10 @@
 # ADR-0008 — Local History in SQLite
 
-**Status:** Proposed (2026-11-29)
+**Status:** Accepted (2026-11-29, D73)
 **Date:** 2026-11-29
 **Amends:** ADR-0002 (SQLite deferred until a requirement needs persistence),
 ARCHITECTURE.md §5 ("nothing is written to disk"), ADR-0005 (package dependencies)
-**Requirement:** FR-006 (Draft)
+**Requirement:** FR-006
 
 ## Context
 

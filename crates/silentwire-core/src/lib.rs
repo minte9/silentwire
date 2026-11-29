@@ -18,6 +18,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod baseline;
 mod collect;
 pub mod detect;
 pub mod filter;

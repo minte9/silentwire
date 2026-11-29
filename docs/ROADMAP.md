@@ -15,7 +15,7 @@ Detailed milestone plans live in `docs/plans/`.
 | M7 — Show all processes | On-demand privileged helper (pkexec, setpriv), merge into snapshots | FR-004 | plan approved (D58) | Done (accepted 2026-11-28) |
 | M8 — Known processes | Built-in descriptions of common processes in the Process hover text, verified by executable file identity | FR-005 | FR-005 and plan approved (D63) | Done (accepted 2026-11-28) |
 | M9 — Sharper detection rules | Remote-shell signature (network on standard streams), shells/relay tools with connections, hidden home directories, known name at unexpected path | FR-003 (DET-006 to DET-009) | FR-003 amendment and plan approved (D69) | Done (accepted 2026-11-29) |
-| M10 — Local history | SQLite history of findings, baseline of network activity, first-seen rules DET-010/DET-011, History view | FR-006 | FR-006, ADR-0008, plan and crate approval (pending) | Draft |
+| M10 — Local history | SQLite history of findings, baseline of network activity, first-seen rules DET-010/DET-011, History view | FR-006 | FR-006, ADR-0008, plan and crates approved (D73) | In progress |
 
 ## Postponed (after MVP monitoring works)
 

@@ -195,7 +195,7 @@ pub fn det003_listens_everywhere(socket: &Socket) -> Option<Finding> {
 }
 
 /// Local addresses of TCP listening sockets.
-fn tcp_listeners(sockets: &[Socket]) -> Vec<SocketAddr> {
+pub(crate) fn tcp_listeners(sockets: &[Socket]) -> Vec<SocketAddr> {
     sockets
         .iter()
         .filter(|s| s.protocol == Protocol::Tcp && s.state == State::Listen)

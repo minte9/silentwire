@@ -4,6 +4,7 @@ members = [
     "crates/silentwire-core",
     "crates/silentwire-helper",
     "crates/silentwire-probe",
+    "crates/silentwire-history",
     "crates/silentwire",
 ]
 # Technical spikes are separate workspaces and never part of the product build.

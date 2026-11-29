@@ -317,7 +317,7 @@ checking.
 
 **Priority:** Should have
 
-**Status:** Draft (2026-11-29), for Product Owner approval together with ADR-0008 and the M10 plan
+**Status:** Approved (2026-11-29, D73)
 
 ### User Story
 

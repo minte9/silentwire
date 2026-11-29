@@ -39,6 +39,7 @@ Users have limited visibility into which applications communicate with external 
 - Automatic connection refresh.
 - Connection filtering.
 - Basic suspicious activity detection.
+- Local history of findings and first-seen detection (FR-006, added by D73).
 
 ## 7. Out of Scope for MVP
 
@@ -51,9 +52,8 @@ Users have limited visibility into which applications communicate with external 
 - Reverse DNS lookups, GeoIP, and threat-intelligence lists (no network access in the MVP).
 - Background mode, tray icon, desktop notifications, and autostart (postponed until basic monitoring works).
 - Monitoring of other network namespaces (e.g. Docker containers).
-- Persistence of connection history. *(Draft, M10: local history of findings and a
-  baseline of network activity, FR-006, would move into scope; full connection
-  history stays out.)*
+- Persistence of full connection history. (A local history of findings and a baseline
+  of network activity is in scope since D73, FR-006.)
 
 ## 8. Success Criteria
 

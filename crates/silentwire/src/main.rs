@@ -7,16 +7,54 @@
 mod app;
 mod frame_stats;
 mod helper;
+mod history;
 mod privilege;
 mod view;
 mod worker;
+
+const USAGE: &str = "Usage: silentwire [--no-history | --help]
+
+  --no-history  Do not create, open or write the local history file for this run
+                (~/.local/share/silentwire/history.sqlite3). Flags are still shown;
+                first-seen detection (DET-010, DET-011) is off.
+  --help        Show this help.";
+
+/// Parses the command line: `Ok(None)` for `--help`.
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<app::Options>, String> {
+    let mut options = app::Options::default();
+    for arg in args {
+        match arg.as_str() {
+            "--no-history" => options.no_history = true,
+            "--help" | "-h" => return Ok(None),
+            other => {
+                return Err(format!(
+                    "unknown option {}",
+                    silentwire_core::text::escape_text(other)
+                ));
+            }
+        }
+    }
+    Ok(Some(options))
+}
 
 fn main() -> eframe::Result {
     if privilege::running_as_root() {
         eprintln!("{}", privilege::ROOT_MESSAGE);
         std::process::exit(1);
     }
-    let options = eframe::NativeOptions {
+    let options = match parse_args(std::env::args().skip(1)) {
+        Ok(Some(options)) => options,
+        Ok(None) => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        Err(message) => {
+            eprintln!("silentwire: {message}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    let app_options = options;
+    let native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("SilentWire")
             .with_inner_size([1150.0, 720.0])
@@ -25,9 +63,32 @@ fn main() -> eframe::Result {
     };
     eframe::run_native(
         "SilentWire",
-        options,
-        Box::new(|cc| Ok(Box::new(app::SilentWireApp::new(cc)))),
+        native,
+        Box::new(move |cc| Ok(Box::new(app::SilentWireApp::new(cc, app_options)))),
     )
+}
+
+#[cfg(test)]
+mod arg_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Option<app::Options>, String> {
+        parse_args(args.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn options_are_parsed() {
+        assert_eq!(parse(&[]), Ok(Some(app::Options { no_history: false })));
+        assert_eq!(
+            parse(&["--no-history"]),
+            Ok(Some(app::Options { no_history: true }))
+        );
+        assert_eq!(parse(&["--help"]), Ok(None));
+        assert_eq!(
+            parse(&["--bogus\u{1b}"]),
+            Err("unknown option --bogus\\u{1b}".to_string())
+        );
+    }
 }
 
 #[cfg(test)]
