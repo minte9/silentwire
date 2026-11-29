@@ -1,6 +1,6 @@
 # M12 — Start at Login: Implementation Plan
 
-**Status:** Approved (2026-11-29, D81, all recommendations in §8)
+**Status:** Implemented and accepted (2026-11-29, D83). Approved (2026-11-29, D81, all recommendations in §8); review fixes D82
 **Requirements:** FR-008 (approved, D81); D10 partly lifted (autostart only, D81)
 **Architecture:** no new component or dependency; one user configuration file,
 written by the collector thread with the same file-safety rules as the history file
