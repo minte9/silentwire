@@ -119,6 +119,20 @@ declared in the package).
 No NFR re-measurement proposed: the policy is a hash lookup per finding per snapshot,
 and at most 20 short-lived child processes per hour.
 
+### 7.1 Validation results (2026-11-29)
+
+- Live check (release build, history in a scratch folder): `nc -l 0.0.0.0 4445`
+  produced a `Notify` call on the session bus, captured with `dbus-monitor`: app
+  name "SilentWire", icon "silentwire", title "SilentWire: Warning", body
+  "DET-007: Process `nc` (PID …) listens on port 4445 on 0.0.0.0. …", urgency hint.
+- NFR-006: `strace -f -e trace=socket` over SilentWire and its `notify-send` child
+  showed no `AF_INET`/`AF_INET6` sockets.
+- Dependency coverage (D53): `notify-send` is a program run by path, provided by
+  `libnotify-bin`, now in `Depends`; no new library is loaded by SilentWire itself.
+- After the reviews (D79): the attention request moved to eframe's `logic()` hook,
+  which runs while the window is minimized; the minimized-window highlight is part
+  of the Product Owner's acceptance check.
+
 ## 8. Acceptance Criteria
 
 - FR-007 acceptance criteria shown by the tests and the live check.

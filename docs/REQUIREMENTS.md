@@ -389,7 +389,7 @@ new appears and can review flags I missed while not looking at the window.
 
 - Remembering remote addresses or remote ports per program (a destination history).
 - Allow or deny lists edited by the user, export of the history, statistics.
-- Notifications and background monitoring (D10): history grows only while the window
+- Notifications and background monitoring (D10; notifications are FR-007, D78): history grows only while the window
   is open.
 - Encryption of the history file.
 
@@ -423,7 +423,7 @@ new appears and can review flags I missed while not looking at the window.
 
 **Priority:** Should have
 
-**Status:** Approved (2026-11-29, D78)
+**Status:** Approved (2026-11-29, D78; limits and retry refined after the M11 reviews, D79)
 
 ### User Story
 
@@ -449,17 +449,22 @@ on the network.
   notification (control and invisible characters removed, notification markup
   characters escaped) and the body is cut to 300 characters.
 - **Grouping and limits:** new notifiable findings of one snapshot are combined into
-  one notification ("3 new findings", the most severe first). At most one
-  notification per 10 seconds; at most 20 per hour. Beyond that, one final
-  notification says that more findings were left out and can be seen in the window
-  and History; notifications resume in the next hour.
+  one notification ("3 new findings", Warnings first, then by rule, then in order of
+  appearance). At most one notification per 10 seconds; at most 20 per rolling hour,
+  of which at most 10 may contain only first-seen findings (D79), so that a flood of
+  new listeners cannot silence Warnings. Warnings that do not fit are held and
+  notified when there is room; first-seen findings that do not fit are left out. At
+  most one notification per hour says that findings were left out and can be seen in
+  the window and History.
 - The window also requests attention (taskbar or dock highlight) when it is not
   focused and a notification is sent.
 - The user can turn notifications off for the current run with a checkbox in the
   window, or for a whole run with `--no-notifications`. The window shows whether
   notifications are on, off, or unavailable.
-- If notifications cannot be sent (the notification tool is missing or fails),
-  monitoring continues and the window says notifications are unavailable.
+- If notifications cannot be sent, monitoring continues and the window says
+  notifications are unavailable: for the whole run if the notification tool is
+  missing, otherwise for 1, 5, then 30 minutes after each failure, after which they
+  are tried again (D79).
 - Notifications use the desktop's standard notification service through the
   `notify-send` program (ADR-0009). Nothing is sent over the network.
 
@@ -480,6 +485,12 @@ on the network.
 - During "Do Not Disturb", GNOME keeps notifications in the message list without
   showing them.
 - Findings shorter than the refresh interval are missed, as everywhere (FR-001).
+- Notification texts also stay in the desktop's message list until dismissed;
+  other notification daemons (e.g. on other desktops) may keep a history on disk.
+- A long path in an explanation can use most of the 300 characters; the full text is
+  in the window and History.
+- A local user who creates findings quickly can use up the budget for first-seen
+  notifications (10 per hour); Warnings keep their own room.
 
 ---
 

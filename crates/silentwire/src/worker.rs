@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use silentwire_core::Snapshot;
 
 use crate::helper::{HelperCommand, HelperState};
-use crate::history::{HistoryView, Recorder, unix_now};
+use crate::history::{HistoryView, Recorder};
 use crate::notify::{Notifications, NotifyView};
 use crate::view::{self, Prepared};
 
@@ -89,12 +89,15 @@ impl Worker {
             .spawn(move || {
                 let mut recorder = recorder();
                 let mut notifications = notifications();
+                // Notification limits use a monotonic clock (FR-007, D79).
+                let clock = Instant::now();
                 let mut sequence = 0u64;
                 loop {
                     let started = Instant::now();
                     let mut snapshot = source.snapshot();
                     recorder.process(&mut snapshot);
-                    notifications.process(&snapshot, unix_now());
+                    let monotonic = i64::try_from(clock.elapsed().as_secs()).unwrap_or(i64::MAX);
+                    notifications.process(&snapshot, monotonic);
                     let prepared = Arc::new(view::prepare(&snapshot));
                     drop(snapshot);
                     sequence += 1;

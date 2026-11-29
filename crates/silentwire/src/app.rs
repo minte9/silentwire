@@ -518,6 +518,14 @@ fn table(ui: &mut egui::Ui, rows: &[Row], visible: &[usize]) {
 }
 
 impl eframe::App for SilentWireApp {
+    /// Runs before every frame and also while the window is minimized (when the worker
+    /// requests a repaint), so new data is taken over and the attention request for a
+    /// notification is made even then (FR-007).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.refresh();
+        self.request_attention(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // eframe reports the CPU time (UI and rendering) of the previous frame.
         if let (Some(stats), Some(cpu)) = (&mut self.frame_stats, frame.info().cpu_usage) {
@@ -527,8 +535,6 @@ impl eframe::App for SilentWireApp {
             );
         }
 
-        self.refresh();
-        self.request_attention(ui.ctx());
         let problem = self.monitoring_problem();
 
         egui::Panel::top("filters").show(ui, |ui| {

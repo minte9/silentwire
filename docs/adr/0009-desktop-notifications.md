@@ -33,18 +33,21 @@ the D-Bus crates `zbus`/`zvariant` are unmaintained (RUSTSEC-2026-0370), and
    `XDG_RUNTIME_DIR`, `DISPLAY`, `HOME`, `LANG` and `PATH=/usr/bin:/bin` from
    SilentWire's environment; standard input, output and error are closed (`null`).
    The thread waits for each child, so no zombie processes remain; a child that does
-   not exit within 5 seconds is killed and notifications become unavailable for the
-   session.
+   not exit within 5 seconds is killed. A missing program makes notifications
+   unavailable for the run; a failure or timeout pauses them for 1, 5, then 30 minutes
+   (D79). At window close, queued notices are dropped and a running child is killed.
 3. **Text:** the title is a constant. The body is built from finding explanations,
    which are already escaped for display; for the notification, control and
    invisible characters are removed, `&`, `<` and `>` are escaped (GNOME interprets
    a markup subset in the body), and the body is cut to 300 characters.
 4. **Policy in pure code:** the decision what to notify (notifiable rules, start-up
-   suppression, one-hour repeat suppression, grouping, 10-second and 20-per-hour
-   limits) is a pure, unit-tested function in the desktop application (`notify.rs`),
-   run on the collector thread; only the finished texts go to the notifier thread.
-5. **Attention:** when a notification is sent and the window is not focused, the UI
-   sends eframe's `RequestUserAttention` (X11 urgency hint), no new dependency.
+   suppression, one-hour repeat suppression, grouping, 10-second spacing, 20 per hour
+   with at most 10 first-seen-only, Warnings held) is a pure, unit-tested function in
+   the desktop application (`notify.rs`), run on the collector thread with a
+   monotonic clock; only the finished texts go to the notifier thread.
+5. **Attention:** when a notification was delivered and the window is not focused,
+   the app sends eframe's `RequestUserAttention` (X11 urgency hint) from its
+   `logic()` hook, which eframe also calls while the window is minimized.
 6. **Packaging:** `Depends: libnotify-bin`. The window's menu icon name `silentwire`
    is reused as the notification icon.
 
