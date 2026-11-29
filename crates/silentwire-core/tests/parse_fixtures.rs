@@ -69,6 +69,7 @@ fn observed(list: &[(u32, &str)]) -> Processes {
             .map(|&(pid, name)| Process {
                 pid,
                 name: name.to_string(),
+                std_streams: Default::default(),
                 exe_file: None,
                 exe: silentwire_core::Executable::Unknown,
             })

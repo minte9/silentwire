@@ -1,6 +1,6 @@
 # M9 — Sharper Detection Rules: Implementation Plan
 
-**Status:** Draft, for Product Owner approval
+**Status:** Approved (2026-11-29, D69, all recommendations in §9)
 **Requirements:** FR-003 amendment, rules DET-006 to DET-009 (Draft); FR-005 "Out of
 Scope" note (DET-009 replaces the postponed mismatch rule, D62)
 **Architecture:** rules in `silentwire-core/src/detect.rs`; descriptor flag from the

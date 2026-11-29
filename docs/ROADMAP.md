@@ -14,7 +14,7 @@ Detailed milestone plans live in `docs/plans/`.
 | M6 — Packaging | `.deb` package; dependency coverage check (D53), installation on the reference machine | PRODUCT §8, ADR-0005, D38, D40 | plan approved (D53) | Done (accepted 2026-11-28) |
 | M7 — Show all processes | On-demand privileged helper (pkexec, setpriv), merge into snapshots | FR-004 | plan approved (D58) | Done (accepted 2026-11-28) |
 | M8 — Known processes | Built-in descriptions of common processes in the Process hover text, verified by executable file identity | FR-005 | FR-005 and plan approved (D63) | Done (accepted 2026-11-28) |
-| M9 — Sharper detection rules | Remote-shell signature (network on standard streams), shells/relay tools with connections, hidden home directories, known name at unexpected path | FR-003 (DET-006 to DET-009) | FR-003 amendment and plan approval (pending) | Draft |
+| M9 — Sharper detection rules | Remote-shell signature (network on standard streams), shells/relay tools with connections, hidden home directories, known name at unexpected path | FR-003 (DET-006 to DET-009) | FR-003 amendment and plan approved (D69) | In progress |
 
 ## Postponed (after MVP monitoring works)
 

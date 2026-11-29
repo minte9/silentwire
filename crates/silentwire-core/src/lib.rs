@@ -34,5 +34,6 @@ pub mod text;
 pub use collect::{Collector, system_processes};
 pub use model::{
     Executable, FileId, Finding, IpFamily, Owner, Process, ProcessScan, Processes, Protocol, Rule,
-    Severity, Snapshot, Socket, SourceFile, SourceOutcome, SourceStatus, State, SystemProcesses,
+    Severity, Snapshot, Socket, SourceFile, SourceOutcome, SourceStatus, State, StdStreams,
+    SystemProcesses,
 };

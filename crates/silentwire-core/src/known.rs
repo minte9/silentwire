@@ -135,6 +135,24 @@ pub fn recognize(process: &Process, files: &mut FileIds) -> Option<Recognition> 
     })
 }
 
+/// The listed program whose name `process` has, with the process's executable path,
+/// if that path is none of the program's expected paths (DET-009, the
+/// [`Recognition::UnexpectedPath`] case). Compares paths only, without `stat`.
+pub fn unexpected_location(process: &Process) -> Option<(&'static KnownProcess, &Arc<str>)> {
+    let entry = KNOWN_PROCESSES.iter().find(|k| k.name == process.name)?;
+    let Executable::Path { path, .. } = &process.exe else {
+        return None;
+    };
+    (!entry.paths.iter().any(|p| path_matches(p, path))).then_some((entry, path))
+}
+
+/// The expected paths of `entry` for display: "`/a` or `/b`" (constants, no escaping
+/// needed).
+pub fn expected_paths(entry: &KnownProcess) -> String {
+    let quoted: Vec<String> = entry.paths.iter().map(|p| format!("`{p}`")).collect();
+    quoted.join(" or ")
+}
+
 /// `true` if `path` matches an expected path of any known program. The process scan
 /// reads the running file's identity only for such paths.
 pub(crate) fn is_expected_path(path: &str) -> bool {
@@ -168,13 +186,12 @@ pub fn explanation(recognition: &Recognition) -> String {
              system, for example inside a container",
         ),
         Recognition::UnexpectedPath { entry, ref path } => {
-            let expected: Vec<String> = entry.paths.iter().map(|p| format!("`{p}`")).collect();
             format!(
                 "{}: unexpected location {} (expected {}). This can be a separate \
                  installation or a program using a familiar name.",
                 entry.name,
                 quoted_path(path),
-                expected.join(" or ")
+                expected_paths(entry)
             )
         }
     }
@@ -436,6 +453,7 @@ mod tests {
         Process {
             pid: 1,
             name: name.into(),
+            std_streams: Default::default(),
             exe_file: Some(ID),
             exe,
         }

@@ -278,6 +278,7 @@ fn my_process() -> silentwire_core::Process {
     silentwire_core::Process {
         pid: std::process::id(),
         name: name.trim_end_matches('\n').to_string(),
+        std_streams: Default::default(),
         exe_file: None, // the test binary is not a known program (FR-005)
         exe: exe_of(std::process::id()),
     }
@@ -354,6 +355,11 @@ fn socket_shared_with_child_process_is_listed_once_with_both_processes() {
         silentwire_core::Process {
             pid: child_pid,
             name: "sleep".to_string(),
+            // The shared socket is the child's standard input (DET-006 data).
+            std_streams: silentwire_core::StdStreams {
+                stdin: true,
+                ..Default::default()
+            },
             exe_file: None, // `sleep` is not a known program
             exe: child_exe,
         },
@@ -631,5 +637,65 @@ fn det002_flags_a_program_whose_file_was_deleted() {
         findings
             .iter()
             .any(|f| f.rule == silentwire_core::Rule::Det001)
+    );
+}
+
+/// DET-006: a child whose standard input and output are a TCP connection (the shape
+/// of a reverse shell, here harmless `sleep` over loopback) is flagged on that
+/// connection; the test process holding the same socket on another descriptor is not.
+#[test]
+fn det006_flags_a_connection_used_as_standard_streams() {
+    use std::os::fd::OwnedFd;
+    use std::process::{Command, Stdio};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = listener.local_addr().unwrap();
+    let client = TcpStream::connect(server).unwrap();
+    let _accepted = listener.accept().unwrap();
+    let local = client.local_addr().unwrap();
+    let stdin: OwnedFd = client.try_clone().unwrap().into();
+    let stdout: OwnedFd = client.try_clone().unwrap().into();
+    let child = ChildGuard(
+        Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::from(stdin))
+            .stdout(Stdio::from(stdout))
+            .spawn()
+            .expect("spawn sleep"),
+    );
+    let child_pid = child.0.id();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(format!("/proc/{child_pid}/comm"))
+        .map(|c| c.trim() != "sleep")
+        .unwrap_or(true)
+    {
+        assert!(Instant::now() < deadline, "child did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let snapshot = Collector::new().snapshot();
+    drop(child);
+    let socket = find_one(&snapshot, Protocol::Tcp, local, Some(server));
+    let det006: Vec<_> = socket
+        .findings
+        .iter()
+        .filter(|f| f.rule == silentwire_core::Rule::Det006)
+        .collect();
+    assert_eq!(det006.len(), 1, "{:?}", socket.findings);
+    assert_eq!(det006[0].severity, silentwire_core::Severity::Warning);
+    assert!(
+        det006[0].explanation.contains(&format!(
+            "Process `sleep` (PID {child_pid}) uses its network connection to {server} \
+             as standard input and output."
+        )),
+        "{}",
+        det006[0].explanation
+    );
+    // `sleep` is not a shell, and loopback is skipped anyway.
+    assert!(
+        !socket
+            .findings
+            .iter()
+            .any(|f| f.rule == silentwire_core::Rule::Det007)
     );
 }

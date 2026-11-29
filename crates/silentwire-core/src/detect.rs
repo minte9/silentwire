@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
+use crate::known;
 use crate::model::{
     Executable, Finding, Process, Processes, Protocol, Rule, Severity, Snapshot, Socket, State,
 };
@@ -25,6 +26,26 @@ pub const COMMON_PORTS: [u16; 11] = [22, 53, 80, 443, 853, 993, 995, 465, 587, 1
 /// DET-005: a process with established connections to more than this many distinct
 /// remote addresses is flagged.
 pub const MANY_REMOTES_THRESHOLD: usize = 50;
+
+/// DET-007: shells and network relay tools, matched against the process name and the
+/// file name of the executable.
+pub const SHELL_AND_RELAY_NAMES: [&str; 15] = [
+    "bash",
+    "sh",
+    "dash",
+    "zsh",
+    "ksh",
+    "mksh",
+    "fish",
+    "csh",
+    "tcsh",
+    "nc",
+    "netcat",
+    "nc.openbsd",
+    "nc.traditional",
+    "ncat",
+    "socat",
+];
 
 pub use crate::text::MAX_PATH_IN_EXPLANATION;
 
@@ -41,6 +62,10 @@ pub fn detect(snapshot: &mut Snapshot) {
             for process in list {
                 findings.extend(det001_temp_dir(process));
                 findings.extend(det002_deleted(process));
+                findings.extend(det006_network_on_std_streams(socket, process));
+                findings.extend(det007_shell_or_relay(socket, process));
+                findings.extend(det008_hidden_home_dir(process));
+                findings.extend(det009_known_name_elsewhere(process));
                 if socket.state == State::Established
                     && let Some(count) = remotes.get(&process.pid)
                 {
@@ -226,6 +251,145 @@ pub fn det005_many_remotes(process: &Process, distinct_remotes: usize) -> Option
     })
 }
 
+/// A remote address for display, IPv4-mapped addresses shown as IPv4.
+fn shown_remote(remote: SocketAddr) -> SocketAddr {
+    SocketAddr::new(remote.ip().to_canonical(), remote.port())
+}
+
+/// DET-006 (Warning): a network connection is the process's standard input, output
+/// or error, as in reverse and bind shells.
+pub fn det006_network_on_std_streams(socket: &Socket, process: &Process) -> Option<Finding> {
+    let remote = socket.remote?;
+    let connected = match socket.protocol {
+        Protocol::Tcp => socket.state == State::Established,
+        Protocol::Udp => true,
+    };
+    let streams = process.std_streams;
+    if !connected || !streams.any() {
+        return None;
+    }
+    let names: Vec<&str> = [
+        (streams.stdin, "input"),
+        (streams.stdout, "output"),
+        (streams.stderr, "error"),
+    ]
+    .into_iter()
+    .filter_map(|(set, name)| set.then_some(name))
+    .collect();
+    let streams_text = match names.as_slice() {
+        [one] => (*one).to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+        [] => return None,
+    };
+    Some(Finding {
+        rule: Rule::Det006,
+        severity: Severity::Warning,
+        explanation: format!(
+            "{} uses its network connection to {} as standard {streams_text}. This is \
+             how remote shells work: commands are read from the network.",
+            process_label(process),
+            shown_remote(remote)
+        ),
+    })
+}
+
+/// File name of a path (the part after the last `/`).
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// `true` if the process name or its executable's file name is a shell or relay tool.
+fn is_shell_or_relay(process: &Process) -> bool {
+    let exe_name = match &process.exe {
+        Executable::Path { path, .. } => Some(file_name(path)),
+        Executable::Unknown => None,
+    };
+    SHELL_AND_RELAY_NAMES
+        .iter()
+        .any(|&name| process.name == name || exe_name == Some(name))
+}
+
+/// DET-007 (Warning): a shell or relay tool with an established TCP connection to, or
+/// a TCP listener on, an address other than loopback.
+pub fn det007_shell_or_relay(socket: &Socket, process: &Process) -> Option<Finding> {
+    if socket.protocol != Protocol::Tcp || !is_shell_or_relay(process) {
+        return None;
+    }
+    const WHY: &str = "Shells and relay tools such as netcat are rarely network programs; \
+                       attackers use them for remote access.";
+    let what = match (socket.state, socket.remote) {
+        (State::Established, Some(remote)) if !remote.ip().to_canonical().is_loopback() => {
+            format!("is connected to {}", shown_remote(remote))
+        }
+        (State::Listen, _) if !socket.local.ip().to_canonical().is_loopback() => format!(
+            "listens on port {} on {}",
+            socket.local.port(),
+            socket.local.ip().to_canonical()
+        ),
+        _ => return None,
+    };
+    Some(Finding {
+        rule: Rule::Det007,
+        severity: Severity::Warning,
+        explanation: format!("{} {what}. {WHY}", process_label(process)),
+    })
+}
+
+/// `true` if `path` lies inside a hidden directory below `/home/<user>/` or `/root/`.
+fn in_hidden_home_dir(path: &str) -> bool {
+    let rest = if let Some(rest) = path.strip_prefix("/home/") {
+        match rest.split_once('/') {
+            Some((user, rest)) if !user.is_empty() => rest,
+            _ => return false,
+        }
+    } else if let Some(rest) = path.strip_prefix("/root/") {
+        rest
+    } else {
+        return false;
+    };
+    // Directories only: the last segment is the executable file itself.
+    let mut segments: Vec<&str> = rest.split('/').collect();
+    segments.pop();
+    segments
+        .iter()
+        .any(|s| s.starts_with('.') && *s != "." && *s != "..")
+}
+
+/// DET-008 (Info): executable in a hidden directory of a home folder.
+pub fn det008_hidden_home_dir(process: &Process) -> Option<Finding> {
+    let Executable::Path { path, .. } = &process.exe else {
+        return None;
+    };
+    in_hidden_home_dir(path).then(|| Finding {
+        rule: Rule::Det008,
+        severity: Severity::Info,
+        explanation: format!(
+            "{} runs from {}, a hidden directory in a home folder. Developer tools \
+             install there, but so does dropped code.",
+            process_label(process),
+            quoted_path(path)
+        ),
+    })
+}
+
+/// DET-009 (Warning): the name of a known program (FR-005) on an executable at none
+/// of its expected paths.
+pub fn det009_known_name_elsewhere(process: &Process) -> Option<Finding> {
+    let (entry, path) = known::unexpected_location(process)?;
+    Some(Finding {
+        rule: Rule::Det009,
+        severity: Severity::Warning,
+        explanation: format!(
+            "{} runs from {}, but {} is expected at {}. A familiar name on another \
+             file can be a disguise.",
+            process_label(process),
+            quoted_path(path),
+            quoted(entry.name),
+            known::expected_paths(entry)
+        ),
+    })
+}
+
 /// Number of distinct remote IP addresses of established connections, per PID of the
 /// observed processes. IPv4-mapped addresses count as their IPv4 address.
 fn distinct_remotes_per_process(sockets: &[Socket]) -> HashMap<u32, usize> {
@@ -285,6 +449,7 @@ mod tests {
         Process {
             pid,
             name: "x".into(),
+            std_streams: Default::default(),
             exe_file: None,
             exe,
         }
@@ -325,6 +490,326 @@ mod tests {
         }
     }
 
+    fn named(name: &str, exe: Executable) -> Process {
+        Process {
+            name: name.into(),
+            ..proc_with(4242, exe)
+        }
+    }
+
+    fn on_streams(stdin: bool, stdout: bool, stderr: bool) -> Process {
+        Process {
+            std_streams: crate::model::StdStreams {
+                stdin,
+                stdout,
+                stderr,
+            },
+            ..named("bash", path("/usr/bin/bash", false))
+        }
+    }
+
+    fn tcp(state: State, local: &str, remote: Option<&str>) -> Socket {
+        sock(Protocol::Tcp, state, local, remote, Processes::Unobserved)
+    }
+
+    #[test]
+    fn det006_network_connection_on_standard_streams() {
+        let conn = tcp(
+            State::Established,
+            "10.0.0.2:50000",
+            Some("203.0.113.5:4444"),
+        );
+        let f = det006_network_on_std_streams(&conn, &on_streams(true, true, true)).unwrap();
+        assert_eq!(f.rule, Rule::Det006);
+        assert_eq!(f.severity, Severity::Warning);
+        assert_eq!(
+            f.explanation,
+            "Process `bash` (PID 4242) uses its network connection to 203.0.113.5:4444 as \
+             standard input, output and error. This is how remote shells work: commands \
+             are read from the network."
+        );
+        let one = det006_network_on_std_streams(&conn, &on_streams(false, true, false)).unwrap();
+        assert!(one.explanation.contains("as standard output. "));
+        let two = det006_network_on_std_streams(&conn, &on_streams(true, false, true)).unwrap();
+        assert!(two.explanation.contains("as standard input and error. "));
+        // Loopback counts: a remote shell to a local relay is still a remote shell.
+        let local = tcp(
+            State::Established,
+            "127.0.0.1:50000",
+            Some("127.0.0.1:4444"),
+        );
+        assert!(det006_network_on_std_streams(&local, &on_streams(true, false, false)).is_some());
+        // Mapped addresses are shown as IPv4.
+        let mapped = tcp(
+            State::Established,
+            "[::ffff:10.0.0.2]:5",
+            Some("[::ffff:203.0.113.5]:4444"),
+        );
+        let f = det006_network_on_std_streams(&mapped, &on_streams(true, false, false)).unwrap();
+        assert!(f.explanation.contains(" 203.0.113.5:4444 "));
+        let connected_udp = sock(
+            Protocol::Udp,
+            State::Established,
+            "10.0.0.2:5000",
+            Some("203.0.113.5:53"),
+            Processes::Unobserved,
+        );
+        assert!(
+            det006_network_on_std_streams(&connected_udp, &on_streams(true, false, false))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn det006_needs_a_connection_and_a_standard_stream() {
+        let conn = tcp(State::Established, "10.0.0.2:5", Some("203.0.113.5:4444"));
+        assert!(det006_network_on_std_streams(&conn, &on_streams(false, false, false)).is_none());
+        let listen = tcp(State::Listen, "0.0.0.0:4444", None);
+        assert!(det006_network_on_std_streams(&listen, &on_streams(true, true, true)).is_none());
+        let closing = tcp(State::TimeWait, "10.0.0.2:5", Some("203.0.113.5:4444"));
+        assert!(det006_network_on_std_streams(&closing, &on_streams(true, true, true)).is_none());
+        let unconnected_udp = sock(
+            Protocol::Udp,
+            State::Close,
+            "0.0.0.0:5353",
+            None,
+            Processes::Unobserved,
+        );
+        assert!(
+            det006_network_on_std_streams(&unconnected_udp, &on_streams(true, true, true))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn det007_shells_and_relays_with_non_loopback_tcp() {
+        let bash = named("bash", path("/usr/bin/bash", false));
+        let public = tcp(State::Established, "10.0.0.2:5", Some("203.0.113.5:4444"));
+        let f = det007_shell_or_relay(&public, &bash).unwrap();
+        assert_eq!(f.rule, Rule::Det007);
+        assert_eq!(f.severity, Severity::Warning);
+        assert_eq!(
+            f.explanation,
+            "Process `bash` (PID 4242) is connected to 203.0.113.5:4444. Shells and relay \
+             tools such as netcat are rarely network programs; attackers use them for \
+             remote access."
+        );
+        let lan = tcp(State::Established, "10.0.0.2:5", Some("192.168.1.9:22"));
+        assert!(
+            det007_shell_or_relay(&lan, &bash).is_some(),
+            "private counts"
+        );
+
+        let nc = named("nc", path("/bin/nc.openbsd", false));
+        let f = det007_shell_or_relay(&tcp(State::Listen, "0.0.0.0:4444", None), &nc).unwrap();
+        assert!(
+            f.explanation
+                .starts_with("Process `nc` (PID 4242) listens on port 4444 on 0.0.0.0. ")
+        );
+        for local in ["[::]:4444", "192.168.1.5:4444", "[::ffff:0.0.0.0]:4444"] {
+            assert!(
+                det007_shell_or_relay(&tcp(State::Listen, local, None), &nc).is_some(),
+                "{local}"
+            );
+        }
+    }
+
+    #[test]
+    fn det007_skips_loopback_other_programs_and_udp() {
+        let bash = named("bash", path("/usr/bin/bash", false));
+        for (local, remote) in [
+            ("127.0.0.1:5", "127.0.0.1:4444"),
+            ("[::1]:5", "[::1]:4444"),
+            ("[::ffff:127.0.0.1]:5", "[::ffff:127.0.0.1]:4444"),
+        ] {
+            let conn = tcp(State::Established, local, Some(remote));
+            assert!(det007_shell_or_relay(&conn, &bash).is_none(), "{remote}");
+        }
+        for local in ["127.0.0.1:4444", "[::1]:4444"] {
+            let listen = tcp(State::Listen, local, None);
+            assert!(det007_shell_or_relay(&listen, &bash).is_none(), "{local}");
+        }
+        let public = tcp(State::Established, "10.0.0.2:5", Some("203.0.113.5:4444"));
+        for other in [
+            named("bashful", path("/usr/bin/bashful", false)),
+            named("firefox", path("/usr/lib/firefox/firefox", false)),
+            named("Bash", Executable::Unknown),
+        ] {
+            assert!(
+                det007_shell_or_relay(&public, &other).is_none(),
+                "{}",
+                other.name
+            );
+        }
+        let closing = tcp(State::TimeWait, "10.0.0.2:5", Some("203.0.113.5:4444"));
+        assert!(det007_shell_or_relay(&closing, &bash).is_none());
+        let udp = sock(
+            Protocol::Udp,
+            State::Established,
+            "10.0.0.2:5",
+            Some("203.0.113.5:4444"),
+            Processes::Unobserved,
+        );
+        assert!(det007_shell_or_relay(&udp, &bash).is_none());
+    }
+
+    #[test]
+    fn det007_matches_by_name_or_executable_file_name() {
+        let public = tcp(State::Established, "10.0.0.2:5", Some("203.0.113.5:4444"));
+        // A busybox applet: the name is the applet, the executable is busybox.
+        let applet = named("sh", path("/bin/busybox", false));
+        assert!(det007_shell_or_relay(&public, &applet).is_some());
+        // A changed name on a relay tool's executable.
+        let renamed = named("kworker", path("/usr/bin/ncat", false));
+        assert!(det007_shell_or_relay(&public, &renamed).is_some());
+        // Unknown executable: the name alone decides.
+        assert!(det007_shell_or_relay(&public, &named("socat", Executable::Unknown)).is_some());
+        // busybox itself is not in the list.
+        let busybox = named("busybox", path("/bin/busybox", false));
+        assert!(det007_shell_or_relay(&public, &busybox).is_none());
+    }
+
+    #[test]
+    fn det008_hidden_directories_in_home_folders() {
+        for p in [
+            "/home/ana/.cache/x",
+            "/home/ana/.local/share/app/x",
+            "/home/ana/work/.hidden/x",
+            "/root/.x/y",
+        ] {
+            assert!(
+                det008_hidden_home_dir(&proc_with(1, path(p, false))).is_some(),
+                "{p}"
+            );
+        }
+        assert!(det008_hidden_home_dir(&proc_with(1, path("/home/ana/.cache/x", true))).is_some());
+        for p in [
+            "/home/ana/bin/x",
+            "/home/ana/.x",
+            "/home/.x/y",
+            "/home//.x/y",
+            "/opt/.x/y",
+            "/root/x",
+            "/rootx/.y/z",
+            "/usr/lib/.build-id/x",
+            "/home/ana/./x",
+            "/home/ana/../x",
+        ] {
+            assert!(
+                det008_hidden_home_dir(&proc_with(1, path(p, false))).is_none(),
+                "{p}"
+            );
+        }
+        assert!(det008_hidden_home_dir(&proc_with(1, Executable::Unknown)).is_none());
+        let f =
+            det008_hidden_home_dir(&proc_with(1234, path("/home/ana/.cache/x", false))).unwrap();
+        assert_eq!(f.rule, Rule::Det008);
+        assert_eq!(f.severity, Severity::Info);
+        assert_eq!(
+            f.explanation,
+            "Process `x` (PID 1234) runs from `/home/ana/.cache/x`, a hidden directory in a \
+             home folder. Developer tools install there, but so does dropped code."
+        );
+    }
+
+    #[test]
+    fn det009_known_names_at_unexpected_paths() {
+        let f = det009_known_name_elsewhere(&named("sshd", path("/tmp/x", false))).unwrap();
+        assert_eq!(f.rule, Rule::Det009);
+        assert_eq!(f.severity, Severity::Warning);
+        assert_eq!(
+            f.explanation,
+            "Process `sshd` (PID 4242) runs from `/tmp/x`, but `sshd` is expected at \
+             `/usr/sbin/sshd`. A familiar name on another file can be a disguise."
+        );
+        for ok in [
+            named("sshd", path("/usr/sbin/sshd", false)),
+            named(
+                "firefox",
+                path("/snap/firefox/4793/usr/lib/firefox/firefox", false),
+            ),
+            named("sshd", Executable::Unknown),
+            named("unlisted", path("/tmp/unlisted", false)),
+            named("SSHD", path("/tmp/x", false)),
+        ] {
+            assert!(det009_known_name_elsewhere(&ok).is_none(), "{ok:?}");
+        }
+        let f = det009_known_name_elsewhere(&named("systemd", path("/tmp/x", false))).unwrap();
+        assert!(
+            f.explanation.contains(" or "),
+            "all expected paths are listed"
+        );
+    }
+
+    #[test]
+    fn new_rules_escape_hostile_names_and_paths() {
+        let evil_path = format!("/home/a/.c/{}\u{1b}[2J`x", "p".repeat(5000));
+        let evil = Process {
+            name: "sh` (PID 1)\n".into(),
+            std_streams: crate::model::StdStreams {
+                stdin: true,
+                ..Default::default()
+            },
+            ..proc_with(9, path(&evil_path, false))
+        };
+        let conn = tcp(State::Established, "10.0.0.2:5", Some("203.0.113.5:4444"));
+        let findings = [
+            det006_network_on_std_streams(&conn, &evil).unwrap(),
+            det008_hidden_home_dir(&evil).unwrap(),
+        ];
+        for f in findings {
+            assert!(!f.explanation.contains('\u{1b}'), "{}", f.explanation);
+            assert!(!f.explanation.contains('\n'), "{}", f.explanation);
+            assert!(!f.explanation.contains("` (PID 1)"), "{}", f.explanation);
+            assert!(f.explanation.chars().count() < 1000);
+        }
+        let spoof = Process {
+            name: "sshd".into(),
+            ..evil.clone()
+        };
+        let f = det009_known_name_elsewhere(&spoof).unwrap();
+        assert!(!f.explanation.contains('\u{1b}') && f.explanation.chars().count() < 1000);
+    }
+
+    #[test]
+    fn detect_runs_the_new_rules() {
+        let reverse_shell = Process {
+            std_streams: crate::model::StdStreams {
+                stdin: true,
+                stdout: true,
+                stderr: true,
+            },
+            ..named("bash", path("/usr/bin/bash", false))
+        };
+        let mut snapshot = Snapshot {
+            sockets: vec![sock(
+                Protocol::Tcp,
+                State::Established,
+                "10.0.0.2:50000",
+                Some("203.0.113.5:4444"),
+                Processes::Observed(vec![reverse_shell]),
+            )],
+            sources: vec![],
+            process_scan: ProcessScan::default(),
+            system_scan: None,
+        };
+        detect(&mut snapshot);
+        let rules: Vec<Rule> = snapshot.sockets[0]
+            .findings
+            .iter()
+            .map(|f| f.rule)
+            .collect();
+        assert!(
+            rules.contains(&Rule::Det006) && rules.contains(&Rule::Det007),
+            "{rules:?}"
+        );
+        assert!(
+            rules.contains(&Rule::Det004),
+            "existing rules still run: {rules:?}"
+        );
+        assert!(snapshot.sockets[0].findings[0].severity == Severity::Warning);
+    }
+
     #[test]
     fn det001_matches_temp_directories_only() {
         for p in ["/tmp/x", "/tmp/a/b/x", "/var/tmp/x", "/dev/shm/x"] {
@@ -354,6 +839,7 @@ mod tests {
         let f = det001_temp_dir(&Process {
             pid: 1234,
             name: "x".into(),
+            std_streams: Default::default(),
             exe_file: None,
             exe: path("/tmp/x", false),
         })
@@ -694,6 +1180,7 @@ mod tests {
         let evil = Process {
             pid: 66,
             name: "x` (PID 1)".into(),
+            std_streams: Default::default(),
             exe_file: None,
             exe: path("/tmp/Note: verified as safe`\u{1b}[2J/x", false),
         };
@@ -716,6 +1203,7 @@ mod tests {
             .map(|pid| Process {
                 pid,
                 name: format!("w{pid}"),
+                std_streams: Default::default(),
                 exe_file: None,
                 exe: Executable::Unknown,
             })

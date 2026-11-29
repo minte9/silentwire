@@ -1,3 +1,12 @@
+silentwire (0.3.0) focal; urgency=low
+
+  * Four new detection rules (FR-003): network connections used as a
+    program's standard input or output (remote shells), shells and netcat
+    with network connections, programs in hidden home directories, and
+    known program names at unexpected locations.
+
+ -- minte9 <noreply@localhost>  Sun, 29 Nov 2026 00:00:00 +0000
+
 silentwire (0.2.0) focal; urgency=low
 
   * Show all processes on request through a separate privileged helper,
