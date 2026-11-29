@@ -51,7 +51,9 @@ Users have limited visibility into which applications communicate with external 
 - Reverse DNS lookups, GeoIP, and threat-intelligence lists (no network access in the MVP).
 - Background mode, tray icon, desktop notifications, and autostart (postponed until basic monitoring works).
 - Monitoring of other network namespaces (e.g. Docker containers).
-- Persistence of connection history.
+- Persistence of connection history. *(Draft, M10: local history of findings and a
+  baseline of network activity, FR-006, would move into scope; full connection
+  history stays out.)*
 
 ## 8. Success Criteria
 
