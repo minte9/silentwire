@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use silentwire_core::Snapshot;
 
+use crate::autostart::{Autostart, AutostartState};
 use crate::helper::{HelperCommand, HelperState};
 use crate::history::{HistoryView, Recorder};
 use crate::notify::{Notifications, NotifyView};
@@ -44,6 +45,8 @@ pub struct Published {
     pub history: HistoryView,
     /// Notification status and count (FR-007).
     pub notifications: NotifyView,
+    /// Start-at-login state (FR-008).
+    pub autostart: AutostartState,
 }
 
 /// A request from the window to the collector thread.
@@ -54,6 +57,8 @@ enum Command {
     ClearHistory,
     /// Turn notifications on or off for this run (FR-007).
     SetNotifications(bool),
+    /// Write or remove the autostart entry (FR-008).
+    SetAutostart(bool),
 }
 
 type Slot = Arc<Mutex<Option<Published>>>;
@@ -78,6 +83,7 @@ impl Worker {
         mut source: impl SnapshotSource,
         recorder: impl FnOnce() -> Recorder + Send + 'static,
         notifications: impl FnOnce() -> Notifications + Send + 'static,
+        autostart: impl FnOnce() -> Autostart + Send + 'static,
         interval: Duration,
         notify: impl Fn() + Send + 'static,
     ) -> io::Result<Worker> {
@@ -89,6 +95,8 @@ impl Worker {
             .spawn(move || {
                 let mut recorder = recorder();
                 let mut notifications = notifications();
+                let autostart = autostart();
+                let mut autostart_state = autostart.state();
                 // Notification limits use a monotonic clock (FR-007, D79).
                 let clock = Instant::now();
                 let mut sequence = 0u64;
@@ -110,6 +118,7 @@ impl Worker {
                         helper,
                         history,
                         notifications: notify_view,
+                        autostart: autostart_state,
                     });
                     notify();
                     let wait = interval.saturating_sub(started.elapsed());
@@ -119,6 +128,17 @@ impl Worker {
                         Ok(Command::Helper(command)) => source.command(command),
                         Ok(Command::ClearHistory) => recorder.clear(),
                         Ok(Command::SetNotifications(on)) => notifications.set_enabled(on),
+                        Ok(Command::SetAutostart(on)) => {
+                            let result = if on {
+                                autostart.enable()
+                            } else {
+                                autostart.disable()
+                            };
+                            autostart_state = match result {
+                                Ok(()) => autostart.state(),
+                                Err(reason) => AutostartState::Unavailable(reason),
+                            };
+                        }
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
@@ -144,6 +164,11 @@ impl Worker {
     /// Turns notifications on or off for this run (FR-007).
     pub fn set_notifications(&self, on: bool) {
         self.send_command(Command::SetNotifications(on));
+    }
+
+    /// Writes or removes the autostart entry (FR-008).
+    pub fn set_autostart(&self, on: bool) {
+        self.send_command(Command::SetAutostart(on));
     }
 
     fn send_command(&self, command: Command) {
@@ -180,6 +205,14 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An autostart entry in a folder that does not exist, never written by tests.
+    fn no_autostart() -> Autostart {
+        Autostart::at(
+            std::path::PathBuf::from("/nonexistent/autostart/x.desktop"),
+            false,
+        )
+    }
     use silentwire_core::ProcessScan;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -218,6 +251,7 @@ mod tests {
             Counting(Arc::clone(&calls)),
             Recorder::disabled,
             Notifications::disabled,
+            no_autostart,
             Duration::from_secs(3600),
             move || {
                 n.fetch_add(1, Ordering::SeqCst);
@@ -239,6 +273,7 @@ mod tests {
             Counting(Arc::clone(&calls)),
             Recorder::disabled,
             Notifications::disabled,
+            no_autostart,
             Duration::from_millis(20),
             || {},
         )
@@ -274,6 +309,7 @@ mod tests {
             Timed(Arc::clone(&starts), collect_time),
             Recorder::disabled,
             Notifications::disabled,
+            no_autostart,
             interval,
             || {},
         )
@@ -301,6 +337,7 @@ mod tests {
             Counting(Arc::clone(&calls)),
             Recorder::disabled,
             Notifications::disabled,
+            no_autostart,
             Duration::from_secs(3600),
             || {},
         )
@@ -327,6 +364,7 @@ mod tests {
             Panicking,
             Recorder::disabled,
             Notifications::disabled,
+            no_autostart,
             Duration::from_millis(10),
             || {},
         )
@@ -360,6 +398,7 @@ mod tests {
             Recording(Arc::clone(&commands), HelperState::Off),
             Recorder::disabled,
             Notifications::disabled,
+            no_autostart,
             Duration::from_secs(3600),
             || {},
         )
@@ -440,6 +479,7 @@ mod tests {
                 )
             },
             Notifications::disabled,
+            no_autostart,
             Duration::from_secs(3600),
             || {},
         )

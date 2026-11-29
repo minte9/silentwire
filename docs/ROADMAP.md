@@ -17,9 +17,9 @@ Detailed milestone plans live in `docs/plans/`.
 | M9 — Sharper detection rules | Remote-shell signature (network on standard streams), shells/relay tools with connections, hidden home directories, known name at unexpected path | FR-003 (DET-006 to DET-009) | FR-003 amendment and plan approved (D69) | Done (accepted 2026-11-29) |
 | M10 — Local history | SQLite history of findings, baseline of network activity, first-seen rules DET-010/DET-011, History view | FR-006 | FR-006, ADR-0008, plan and crates approved (D73); bundled SQLite (D74); 10-minute learning (D75) | Done (accepted 2026-11-29) |
 | M11 — Notifications | Desktop notifications for Warnings and first-seen findings while SilentWire runs (notify-send), grouping and rate limits | FR-007 | FR-007, ADR-0009 and plan approved (D78); review fixes (D79) | Done (accepted 2026-11-29) |
-| M12 — Start at login | Optional XDG autostart entry (off by default), `--minimized` start | FR-008 | FR-008 and plan approval (pending) | Draft |
+| M12 — Start at login | Optional XDG autostart entry (off by default), `--minimized` start | FR-008 | FR-008 and plan approved (D81) | In progress |
 
 ## Postponed (after MVP monitoring works)
 
-- Background mode, tray icon, autostart (D10). Desktop notifications are FR-007 (M11).
+- Background mode (running with the window closed), tray icon (D10). Notifications are FR-007 (M11), start at login FR-008 (M12).
 - Full connection history (out of scope, PRODUCT.md §7; a history of findings is FR-006).

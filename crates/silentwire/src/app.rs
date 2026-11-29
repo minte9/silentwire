@@ -12,6 +12,7 @@ use egui_extras::{Column, TableBuilder};
 use silentwire_core::Collector;
 use silentwire_core::filter::{Filter, StateCategory};
 
+use crate::autostart::{Autostart, AutostartState};
 use crate::frame_stats::FrameStats;
 use crate::helper::{HelperCommand, HelperSession, HelperState, LiveSource};
 use crate::history::{HistoryRow, HistoryStatus, HistoryView, Recorder};
@@ -53,6 +54,8 @@ pub struct Options {
     pub no_history: bool,
     /// `--no-notifications`: no desktop notifications this run (FR-007).
     pub no_notifications: bool,
+    /// `--minimized`: start with the window minimized (FR-008).
+    pub minimized: bool,
 }
 
 const NOTIFY_HINT: &str = "Show a desktop notification when a Warning or new network \
@@ -67,6 +70,7 @@ struct Shown {
     helper: HelperState,
     history: HistoryView,
     notifications: NotifyView,
+    autostart: AutostartState,
 }
 
 pub struct SilentWireApp {
@@ -91,6 +95,8 @@ pub struct SilentWireApp {
     notify_wanted: bool,
     /// Notifications sent as of the last attention request.
     notified_seen: u64,
+    /// `--minimized` still to be applied on the first frame.
+    minimize_pending: bool,
 }
 
 impl SilentWireApp {
@@ -118,6 +124,7 @@ impl SilentWireApp {
             source,
             recorder,
             notifications,
+            Autostart::current_user,
             REFRESH_INTERVAL,
             move || ctx.request_repaint(),
         )
@@ -135,6 +142,7 @@ impl SilentWireApp {
             confirm_clear: false,
             notify_wanted: !options.no_notifications,
             notified_seen: 0,
+            minimize_pending: options.minimized,
         }
     }
 
@@ -159,6 +167,7 @@ impl SilentWireApp {
             helper: latest.helper,
             history: latest.history,
             notifications: latest.notifications,
+            autostart: latest.autostart,
         });
         if let Some(report) = self
             .frame_stats
@@ -248,6 +257,22 @@ impl SilentWireApp {
                 && let Ok(worker) = &self.worker
             {
                 worker.set_notifications(self.notify_wanted);
+            }
+            if let Some(state) = self.shown.as_ref().map(|s| s.autostart) {
+                let mut on = state == AutostartState::On;
+                let checkbox = egui::Checkbox::new(&mut on, "Start at login");
+                if ui
+                    .add_enabled(state.usable(), checkbox)
+                    .on_hover_text(state.hint())
+                    .on_disabled_hover_text(state.hint())
+                    .changed()
+                    && let Ok(worker) = &self.worker
+                {
+                    worker.set_autostart(on);
+                }
+                if let AutostartState::Unavailable(reason) = state {
+                    ui.label(warning_text(ui, reason));
+                }
             }
         });
     }
@@ -522,6 +547,10 @@ impl eframe::App for SilentWireApp {
     /// requests a repaint), so new data is taken over and the attention request for a
     /// notification is made even then (FR-007).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if std::mem::take(&mut self.minimize_pending) {
+            // eframe has no "start minimized"; minimize on the first frame (FR-008).
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
         self.refresh();
         self.request_attention(ctx);
     }

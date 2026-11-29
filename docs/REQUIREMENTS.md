@@ -498,7 +498,7 @@ on the network.
 
 **Priority:** Should have
 
-**Status:** Draft (2026-11-29), for Product Owner approval together with the M12 plan
+**Status:** Approved (2026-11-29, D81)
 
 ### User Story
 
