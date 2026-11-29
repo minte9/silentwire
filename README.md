@@ -18,11 +18,11 @@ Building needs the development setup described under "Building and Checking" bel
 `desktop-file-utils`).
 
 ```bash
-scripts/build-deb.sh               # builds and verifies target/deb/silentwire_0.5.0_amd64.deb
-dpkg-deb -I target/deb/silentwire_0.5.0_amd64.deb      # review before installing:
-dpkg-deb -c target/deb/silentwire_0.5.0_amd64.deb      # package info and file list
-(cd target/deb && sha256sum -c silentwire_0.5.0_amd64.deb.sha256)  # unchanged since build
-sudo apt install ./target/deb/silentwire_0.5.0_amd64.deb
+scripts/build-deb.sh               # builds and verifies target/deb/silentwire_0.6.0_amd64.deb
+dpkg-deb -I target/deb/silentwire_0.6.0_amd64.deb      # review before installing:
+dpkg-deb -c target/deb/silentwire_0.6.0_amd64.deb      # package info and file list
+(cd target/deb && sha256sum -c silentwire_0.6.0_amd64.deb.sha256)  # unchanged since build
+sudo apt install ./target/deb/silentwire_0.6.0_amd64.deb
 ```
 
 Start **SilentWire** from the application menu (or run `silentwire`). It runs as your
@@ -86,6 +86,12 @@ hour. Findings already present at start are not notified. The `Notify` checkbox 
 them off for the current run; `silentwire --no-notifications` for a whole run. GNOME
 shows notifications on the lock screen by default, including their text; this can be
 turned off in Settings → Notifications.
+
+**Start at login (FR-008).** The `Start at login` checkbox (installed package only, off
+by default) writes `~/.config/autostart/silentwire.desktop`, so SilentWire starts
+minimized when you log in; unticking it removes the file. An entry with that name
+that SilentWire did not write is never changed. `silentwire --minimized` starts with
+the window minimized. Closing the window still stops SilentWire until the next login.
 
 Tested in GNOME on X11 (Ubuntu 20.04).
 

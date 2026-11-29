@@ -35,6 +35,11 @@ use silentwire_core::baseline::{
     Seen,
 };
 
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+compile_error!("O_NOFOLLOW below is the Linux x86_64 value (ADR-0002)");
+/// `O_NOFOLLOW` (Linux x86_64).
+const O_NOFOLLOW: i32 = 0o400_000;
+
 /// File name inside the history folder.
 pub const FILE_NAME: &str = "history.sqlite3";
 /// Folder name inside the user's data directory.
@@ -541,7 +546,7 @@ fn prepare_file(path: &Path) -> Result<(), HistoryError> {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .custom_flags(0o400_000) // O_NOFOLLOW
+            .custom_flags(O_NOFOLLOW)
             .open(path)
         {
             Ok(_) => {}

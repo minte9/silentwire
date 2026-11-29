@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod autostart;
 mod frame_stats;
 mod helper;
 mod history;
@@ -13,7 +14,9 @@ mod privilege;
 mod view;
 mod worker;
 
-const USAGE: &str = "Usage: silentwire [--no-history] [--no-notifications] | --help
+const USAGE: &str = "Usage: silentwire [--minimized] [--no-history] [--no-notifications] | --help
+
+  --minimized         Start with the window minimized (used when started at login).
 
   --no-history        Do not create, open or write the local history file for this
                       run (~/.local/share/silentwire/history.sqlite3). Flags are still
@@ -28,6 +31,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<app::Opti
         match arg.as_str() {
             "--no-history" => options.no_history = true,
             "--no-notifications" => options.no_notifications = true,
+            "--minimized" => options.minimized = true,
             "--help" | "-h" => return Ok(None),
             other => {
                 return Err(format!(
@@ -90,10 +94,11 @@ mod arg_tests {
             }))
         );
         assert_eq!(
-            parse(&["--no-notifications", "--no-history"]),
+            parse(&["--no-notifications", "--no-history", "--minimized"]),
             Ok(Some(app::Options {
                 no_history: true,
                 no_notifications: true,
+                minimized: true,
             }))
         );
         assert_eq!(parse(&["--help"]), Ok(None));

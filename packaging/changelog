@@ -1,3 +1,10 @@
+silentwire (0.6.0) focal; urgency=low
+
+  * Start at login (FR-008): optional autostart entry written on request,
+    starting SilentWire minimized; --minimized option.
+
+ -- minte9 <noreply@localhost>  Sun, 29 Nov 2026 00:00:00 +0000
+
 silentwire (0.5.0) focal; urgency=low
 
   * Desktop notifications (FR-007) for Warnings and new network activity

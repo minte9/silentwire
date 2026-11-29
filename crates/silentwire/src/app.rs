@@ -12,6 +12,7 @@ use egui_extras::{Column, TableBuilder};
 use silentwire_core::Collector;
 use silentwire_core::filter::{Filter, StateCategory};
 
+use crate::autostart::{Autostart, AutostartState, AutostartView};
 use crate::frame_stats::FrameStats;
 use crate::helper::{HelperCommand, HelperSession, HelperState, LiveSource};
 use crate::history::{HistoryRow, HistoryStatus, HistoryView, Recorder};
@@ -28,6 +29,9 @@ pub const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const WATCHDOG: Duration = Duration::from_secs(1);
 
 const ROW_HEIGHT: f32 = 20.0;
+
+/// Frames on which `--minimized` asks the window manager to minimize the window.
+const MINIMIZE_ATTEMPTS: u8 = 10;
 
 const SHOW_ALL_HINT: &str = "Shows which process owns every connection, including those of \
 other users and system services. Asks for an administrator password; a small separate \
@@ -53,6 +57,8 @@ pub struct Options {
     pub no_history: bool,
     /// `--no-notifications`: no desktop notifications this run (FR-007).
     pub no_notifications: bool,
+    /// `--minimized`: start with the window minimized (FR-008).
+    pub minimized: bool,
 }
 
 const NOTIFY_HINT: &str = "Show a desktop notification when a Warning or new network \
@@ -67,6 +73,7 @@ struct Shown {
     helper: HelperState,
     history: HistoryView,
     notifications: NotifyView,
+    autostart: AutostartView,
 }
 
 pub struct SilentWireApp {
@@ -91,6 +98,8 @@ pub struct SilentWireApp {
     notify_wanted: bool,
     /// Notifications sent as of the last attention request.
     notified_seen: u64,
+    /// `--minimized`: attempts left to minimize the new window.
+    minimize_attempts: u8,
 }
 
 impl SilentWireApp {
@@ -118,6 +127,7 @@ impl SilentWireApp {
             source,
             recorder,
             notifications,
+            Autostart::current_user,
             REFRESH_INTERVAL,
             move || ctx.request_repaint(),
         )
@@ -135,6 +145,11 @@ impl SilentWireApp {
             confirm_clear: false,
             notify_wanted: !options.no_notifications,
             notified_seen: 0,
+            minimize_attempts: if options.minimized {
+                MINIMIZE_ATTEMPTS
+            } else {
+                0
+            },
         }
     }
 
@@ -159,6 +174,7 @@ impl SilentWireApp {
             helper: latest.helper,
             history: latest.history,
             notifications: latest.notifications,
+            autostart: latest.autostart,
         });
         if let Some(report) = self
             .frame_stats
@@ -248,6 +264,23 @@ impl SilentWireApp {
                 && let Ok(worker) = &self.worker
             {
                 worker.set_notifications(self.notify_wanted);
+            }
+            if let Some(view) = self.shown.as_ref().map(|s| s.autostart) {
+                let state = view.state;
+                let mut on = state == AutostartState::On;
+                let checkbox = egui::Checkbox::new(&mut on, "Start at login");
+                if ui
+                    .add_enabled(state.usable(), checkbox)
+                    .on_hover_text(state.hint())
+                    .on_disabled_hover_text(state.hint())
+                    .changed()
+                    && let Ok(worker) = &self.worker
+                {
+                    worker.set_autostart(on);
+                }
+                if let Some(message) = view.error.or(state.note()) {
+                    ui.label(warning_text(ui, message));
+                }
             }
         });
     }
@@ -522,6 +555,16 @@ impl eframe::App for SilentWireApp {
     /// requests a repaint), so new data is taken over and the attention request for a
     /// notification is made even then (FR-007).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.minimize_attempts > 0 {
+            // eframe has no "start minimized": ask on the first frames until the window
+            // manager reports the window minimized (bounded, FR-008).
+            if ctx.input(|i| i.viewport().minimized) == Some(true) {
+                self.minimize_attempts = 0;
+            } else {
+                self.minimize_attempts -= 1;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+        }
         self.refresh();
         self.request_attention(ctx);
     }

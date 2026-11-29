@@ -246,6 +246,15 @@ reused across snapshots so the username cache persists.
   minutes. Only delivered notices are counted. The app's `logic()` hook (also called
   while the window is minimized) takes over new data and requests user attention (X11
   urgency hint) when a notice was delivered while the window is unfocused.
+- **Start at login** (`autostart.rs`, FR-008): the collector thread reads, writes and
+  deletes `$XDG_CONFIG_HOME/autostart/silentwire.desktop` on the user's request
+  (fixed content naming `/usr/bin/silentwire` by absolute path, marker line
+  `X-SilentWire-Autostart=1`, `TryExec`, mode 0600). Only an entry with the marker is
+  replaced or deleted; links at the file or folder and folders other users can write
+  to are refused; a new entry is published with `hard_link` (never replacing), an own
+  entry with `rename`. After a command the state is read again and an error is shown
+  separately. Available only when `/usr/bin/silentwire` exists. `--minimized` asks
+  for minimizing on the first frames until the window is reported minimized.
 - **Frame statistics** (`frame_stats.rs`, `SILENTWIRE_FRAME_STATS=1`): NFR-005
   measurement from eframe's per-frame CPU time (UI and rendering).
 - **GUI dependencies** (D36–D38): `eframe` and `egui_extras` 0.37 with features
@@ -315,7 +324,9 @@ reused across snapshots so the username cache persists.
    Then the recorder updates the baseline (adding DET-010/DET-011) and writes new
    findings to the history file (FR-006, §2.4d); it was created, and the file opened,
    on this thread when it started. The notification policy (FR-007) then decides
-   whether a desktop notification is due and hands it to the notifier thread.
+   whether a desktop notification is due and hands it to the notifier thread. A
+   start-at-login command (FR-008) is handled on this thread too and followed by an
+   immediate snapshot.
 2. It converts the snapshot to display rows, filter keys and status text, and drops
    the raw snapshot.
 3. It publishes the prepared result into the latest-value slot and requests a
@@ -349,6 +360,8 @@ reused across snapshots so the username cache persists.
   contents travel over the network. This is inherent to X11 (D18).
 - No web view, so no HTML/JavaScript injection surface. Process names and other
   strings from `/proc` are treated as untrusted and displayed as plain text only.
+- Files written: the history file (FR-006) and, only on request, the user's
+  autostart entry (FR-008); nothing else.
 - External programs: besides `pkexec` (FR-004), the window runs only
   `/usr/bin/notify-send` (FR-007), by fixed path, without a shell, with cleaned,
   bounded text.
@@ -390,4 +403,5 @@ crates use `#![forbid(unsafe_code)]`.
 
 ## 7. Not Yet Decided
 
-- Background mode, tray icon, autostart (D10, postponed; notifications are FR-007).
+- Background mode (running with the window closed) and tray icon (D10, postponed;
+  notifications are FR-007, start at login FR-008).
