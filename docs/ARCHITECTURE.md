@@ -215,7 +215,8 @@ reused across snapshots so the username cache persists.
   (ADR-0004), converts it to display rows (`view::prepare`) and publishes the result
   into a "latest value" slot (a mutex holding the newest prepared snapshot; older
   ones are overwritten, never queued). Between snapshot and conversion, the
-  `Recorder` updates the baseline and history (§2.4d). It then requests a repaint. Dropping the
+  `Recorder` updates the baseline and history (§2.4d), and the notification policy
+  decides on a desktop notification (FR-007), using a monotonic clock. It then requests a repaint. Dropping the
   worker stops the thread via a channel; a snapshot in progress is completed first.
 - **View** (`view.rs`): pure conversion from a snapshot to rows and filter keys (stable
   order by protocol, local and remote address, D39) and status text, the cached
@@ -230,6 +231,21 @@ reused across snapshots so the username cache persists.
   input, and at least once per second for "updated N s ago" and stall detection.
   Unknown values have hover explanations; truncated cells show their full text on
   hover.
+- **Notifications** (`notify.rs`, FR-007, ADR-0009): a pure `Policy` on the
+  collector thread (Warnings and DET-010/DET-011 only; nothing for findings present
+  at start; one-hour repeat suppression; one grouped notice per snapshot; 10 s
+  spacing, 20 per hour plus one "left out" note) and a `Notifier` thread that runs
+  `/usr/bin/notify-send` with fixed arguments (`--` before the texts), a cleared
+  environment (session bus, runtime dir, display, home, language, fixed `PATH`) and
+  null standard streams, waits for it and kills it after 5 s (and at window close,
+  without sending queued notices). Body text is cleaned (controls removed, `& < >`
+  escaped, 300 characters). Limits (D79): at most 20 notices per rolling hour, at most
+  10 of them first-seen only, Warnings held until there is room, one "left out" note
+  per hour; findings dropped for budget reasons are not marked as notified. A missing
+  program disables notifications for the run; a failure pauses them for 1, 5, then 30
+  minutes. Only delivered notices are counted. The app's `logic()` hook (also called
+  while the window is minimized) takes over new data and requests user attention (X11
+  urgency hint) when a notice was delivered while the window is unfocused.
 - **Frame statistics** (`frame_stats.rs`, `SILENTWIRE_FRAME_STATS=1`): NFR-005
   measurement from eframe's per-frame CPU time (UI and rendering).
 - **GUI dependencies** (D36–D38): `eframe` and `egui_extras` 0.37 with features
@@ -252,8 +268,8 @@ reused across snapshots so the username cache persists.
   closes. No arguments, no network, no files written, no external commands, no
   third-party crates. It refuses to work with user ID 0.
 - **Start:** on the user's click, the collector thread runs `/usr/bin/pkexec
-  /usr/lib/silentwire/silentwire-helper-start` (the only external program the window
-  executes). polkit asks for an administrator password every time (`auth_admin`,
+  /usr/lib/silentwire/silentwire-helper-start` (one of two external programs the window
+  executes; the other is `notify-send`, §2.6). polkit asks for an administrator password every time (`auth_admin`,
   action `org.silentwire.show-all-processes`). The wrapper runs `setpriv` to become
   `nobody` with only `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE`, an otherwise empty
   bounding set, no supplementary groups and `no_new_privs`, then the helper.
@@ -298,7 +314,8 @@ reused across snapshots so the username cache persists.
    "show all processes" command (Start, Stop) is followed by an immediate snapshot.
    Then the recorder updates the baseline (adding DET-010/DET-011) and writes new
    findings to the history file (FR-006, §2.4d); it was created, and the file opened,
-   on this thread when it started.
+   on this thread when it started. The notification policy (FR-007) then decides
+   whether a desktop notification is due and hands it to the notifier thread.
 2. It converts the snapshot to display rows, filter keys and status text, and drops
    the raw snapshot.
 3. It publishes the prepared result into the latest-value slot and requests a
@@ -332,6 +349,9 @@ reused across snapshots so the username cache persists.
   contents travel over the network. This is inherent to X11 (D18).
 - No web view, so no HTML/JavaScript injection surface. Process names and other
   strings from `/proc` are treated as untrusted and displayed as plain text only.
+- External programs: besides `pkexec` (FR-004), the window runs only
+  `/usr/bin/notify-send` (FR-007), by fixed path, without a shell, with cleaned,
+  bounded text.
 - Persistence (FR-006, ADR-0008): one SQLite file per user,
   `$XDG_DATA_HOME/silentwire/history.sqlite3` (folder 0700, file 0600, links and other
   owners refused, exclusive lock). It holds only the baseline and recorded findings,
@@ -353,7 +373,8 @@ reused across snapshots so the username cache persists.
   Mesa's NSS user lookup (D40), and execs the binary with the user's privileges.
 - No maintainer scripts, services, capabilities or `setuid`. Dependencies are the
   libraries the application loads at run time (`dlopen`), declared explicitly, plus
-  `policykit-1` (pkexec) and `util-linux` (setpriv) for the helper.
+  `policykit-1` (pkexec) and `util-linux` (setpriv) for the helper, and
+  `libnotify-bin` (notify-send, FR-007).
 - Helper files (M7, ADR-0007): `/usr/lib/silentwire/silentwire-helper` (0755, not
   setuid), `/usr/lib/silentwire/silentwire-helper-start` (wrapper, 0755) and
   `/usr/share/polkit-1/actions/org.silentwire.show-all-processes.policy` (0644).
@@ -369,4 +390,4 @@ crates use `#![forbid(unsafe_code)]`.
 
 ## 7. Not Yet Decided
 
-- Background mode, tray icon, notifications, autostart (D10, postponed).
+- Background mode, tray icon, autostart (D10, postponed; notifications are FR-007).

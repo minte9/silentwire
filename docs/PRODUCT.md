@@ -40,6 +40,7 @@ Users have limited visibility into which applications communicate with external 
 - Connection filtering.
 - Basic suspicious activity detection.
 - Local history of findings and first-seen detection (FR-006, added by D73).
+- Desktop notifications while SilentWire runs (FR-007, added by D78).
 
 ## 7. Out of Scope for MVP
 
@@ -50,7 +51,7 @@ Users have limited visibility into which applications communicate with external 
 - Cloud services.
 - Windows and macOS support.
 - Reverse DNS lookups, GeoIP, and threat-intelligence lists (no network access in the MVP).
-- Background mode, tray icon, desktop notifications, and autostart (postponed until basic monitoring works).
+- Background mode, tray icon, and autostart (postponed until basic monitoring works, D10). Desktop notifications while SilentWire runs are in scope since D78 (FR-007).
 - Monitoring of other network namespaces (e.g. Docker containers).
 - Persistence of full connection history. (A local history of findings and a baseline
   of network activity is in scope since D73, FR-006.)

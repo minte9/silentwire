@@ -8,16 +8,18 @@ mod app;
 mod frame_stats;
 mod helper;
 mod history;
+mod notify;
 mod privilege;
 mod view;
 mod worker;
 
-const USAGE: &str = "Usage: silentwire [--no-history | --help]
+const USAGE: &str = "Usage: silentwire [--no-history] [--no-notifications] | --help
 
-  --no-history  Do not create, open or write the local history file for this run
-                (~/.local/share/silentwire/history.sqlite3). Flags are still shown;
-                first-seen detection (DET-010, DET-011) is off.
-  --help        Show this help.";
+  --no-history        Do not create, open or write the local history file for this
+                      run (~/.local/share/silentwire/history.sqlite3). Flags are still
+                      shown; first-seen detection (DET-010, DET-011) is off.
+  --no-notifications  Show no desktop notifications for this run.
+  --help              Show this help.";
 
 /// Parses the command line: `Ok(None)` for `--help`.
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<app::Options>, String> {
@@ -25,6 +27,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<app::Opti
     for arg in args {
         match arg.as_str() {
             "--no-history" => options.no_history = true,
+            "--no-notifications" => options.no_notifications = true,
             "--help" | "-h" => return Ok(None),
             other => {
                 return Err(format!(
@@ -78,10 +81,20 @@ mod arg_tests {
 
     #[test]
     fn options_are_parsed() {
-        assert_eq!(parse(&[]), Ok(Some(app::Options { no_history: false })));
+        assert_eq!(parse(&[]), Ok(Some(app::Options::default())));
         assert_eq!(
             parse(&["--no-history"]),
-            Ok(Some(app::Options { no_history: true }))
+            Ok(Some(app::Options {
+                no_history: true,
+                ..Default::default()
+            }))
+        );
+        assert_eq!(
+            parse(&["--no-notifications", "--no-history"]),
+            Ok(Some(app::Options {
+                no_history: true,
+                no_notifications: true,
+            }))
         );
         assert_eq!(parse(&["--help"]), Ok(None));
         assert_eq!(
