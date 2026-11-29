@@ -19,10 +19,10 @@ use crate::text::{display_name, quoted, quoted_path};
 
 /// Monitoring time that only builds the baseline after the history is created or
 /// cleared (FR-006).
-pub const LEARNING: Duration = Duration::from_secs(60 * 60);
+pub const LEARNING: Duration = Duration::from_secs(10 * 60);
 
 /// How long a first-seen finding stays after the activity was first seen.
-pub const FIRST_SEEN_WINDOW_SECS: i64 = 60 * 60;
+pub const FIRST_SEEN_WINDOW_SECS: i64 = 10 * 60;
 
 /// Baseline entries not seen for this long are forgotten (FR-006 retention).
 pub const BASELINE_RETENTION_SECS: i64 = 90 * 24 * 60 * 60;
@@ -552,13 +552,13 @@ mod tests {
             "Program `/opt/x/x` (process `x`, PID 1234) is using the network for the first \
              time since history started on 2026-11-30."
         );
-        // Still flagged within the window, gone after 60 minutes.
+        // Still flagged within the window, gone after it.
         let mut snap = snapshot(vec![outgoing("/opt/x/x")]);
-        let changes = baseline.observe(&mut snap, T0 + 10 + 3599, 2 * SEC);
+        let changes = baseline.observe(&mut snap, T0 + 10 + FIRST_SEEN_WINDOW_SECS - 1, 2 * SEC);
         assert_eq!(changes.new_entries, 0);
         assert_eq!(rules(&snap), vec![vec![Rule::Det010]]);
         let mut snap = snapshot(vec![outgoing("/opt/x/x")]);
-        baseline.observe(&mut snap, T0 + 10 + 3600, 2 * SEC);
+        baseline.observe(&mut snap, T0 + 10 + FIRST_SEEN_WINDOW_SECS, 2 * SEC);
         assert!(snap.sockets[0].findings.is_empty());
     }
 

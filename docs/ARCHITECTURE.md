@@ -31,7 +31,10 @@ itself never gains privileges.
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Filtering (FR-002) is implemented since M4, detection (FR-003) since M5.
+Filtering (FR-002) is implemented since M4, detection (FR-003) since M5, and local
+history with first-seen detection (FR-006, ADR-0008) since M10: after detection, the
+collector thread updates the baseline and writes findings to a private SQLite file
+(§2.4d).
 
 ## 2. Components
 
@@ -39,8 +42,9 @@ The repository is a Cargo workspace:
 
 | Crate | Type | Responsibility |
 |---|---|---|
-| `silentwire-core` | library | Domain model, socket collection, owner and process resolution, escaping of untrusted text (`text`), filtering (`filter`), detection (`detect`), known-process descriptions (`known`). No GUI dependency. Holds most logic and tests. |
+| `silentwire-core` | library | Domain model, socket collection, owner and process resolution, escaping of untrusted text (`text`), filtering (`filter`), detection (`detect`), known-process descriptions (`known`), baseline and first-seen rules (`baseline`, pure). No GUI dependency, no third-party dependency. Holds most logic and tests. |
 | `silentwire-helper` | library + binary | The privileged helper program (FR-004, ADR-0007) and the window's client for it (`client`). No third-party dependencies. |
+| `silentwire-history` | library | The history file (FR-006, ADR-0008): opening and checking it, schema, event log, baseline storage, retention, clear. The only crate using SQLite (`rusqlite`, bundled). Used only by the desktop application. |
 | `silentwire` | binary | egui desktop application: collector thread, display conversion, rendering, helper session. The only crate with GUI dependencies. |
 | `silentwire-probe` | binary (development tool) | Prints the collected snapshot as text for validating FR-001 against `ss`, and measures snapshot duration (`--bench`). Not packaged. |
 
@@ -165,6 +169,28 @@ reused across snapshots so the username cache persists.
   processes, at most 5 in total, then "and N more descriptions or warnings"
   (hash-set de-duplication, only shown texts stored).
 
+### 2.4d History and first-seen detection (FR-006, ADR-0008, M10)
+
+- `silentwire-core::baseline` (pure): `program_key` (executable path, snap revision
+  replaced by `*`), `Activity` (outgoing connection per program; TCP listener per
+  program or owning UID, port and scope), `Baseline::observe` (updates first/last seen,
+  counts learning time only while snapshots are taken with gaps capped at 10 s, adds
+  DET-010/DET-011 Info findings for activity first seen after learning, for 10
+  minutes). "Outgoing" reuses `detect::is_incoming` (D50).
+- `silentwire-history`: `History::open` checks the folder (0700) and file (0600),
+  refuses links and other owners, opens SQLite read-write without create, sets
+  `locking_mode=EXCLUSIVE` (a second window gets "in use"), `journal_mode=WAL`,
+  `synchronous=NORMAL`, `secure_delete=ON`, runs `quick_check`, and creates or
+  checks schema version 1 (`user_version`). `record` inserts new findings at once
+  (identified by rule and explanation), batches last-seen updates and baseline
+  changes to at most one transaction per minute unless something is new, and runs
+  retention hourly (30 days / 10,000 events, 90-day baseline). `clear` deletes all
+  rows, `VACUUM`s and truncates the WAL. Errors map to fixed messages.
+- Desktop app: the worker's `Recorder` (`history.rs`) runs after each snapshot,
+  publishes the status and the newest 1,000 events as sanitised display rows, and
+  flushes on close. Any error makes history unavailable for the session; monitoring
+  continues. `--no-history` disables it entirely.
+
 ### 2.5 Text escaping (`silentwire-core::text`)
 
 - Usernames, process names, executable paths and error messages are untrusted.
@@ -181,7 +207,8 @@ reused across snapshots so the username cache persists.
   snapshot immediately and then one every 2 seconds measured start to start
   (ADR-0004), converts it to display rows (`view::prepare`) and publishes the result
   into a "latest value" slot (a mutex holding the newest prepared snapshot; older
-  ones are overwritten, never queued). It then requests a repaint. Dropping the
+  ones are overwritten, never queued). Between snapshot and conversion, the
+  `Recorder` updates the baseline and history (§2.4d). It then requests a repaint. Dropping the
   worker stops the thread via a channel; a snapshot in progress is completed first.
 - **View** (`view.rs`): pure conversion from a snapshot to rows and filter keys (stable
   order by protocol, local and remote address, D39) and status text, the cached
@@ -295,8 +322,12 @@ reused across snapshots so the username cache persists.
   contents travel over the network. This is inherent to X11 (D18).
 - No web view, so no HTML/JavaScript injection surface. Process names and other
   strings from `/proc` are treated as untrusted and displayed as plain text only.
-- No persistence in the MVP; nothing is written to disk (eframe persistence is
-  disabled).
+- Persistence (FR-006, ADR-0008): one SQLite file per user,
+  `$XDG_DATA_HOME/silentwire/history.sqlite3` (folder 0700, file 0600, links and other
+  owners refused, exclusive lock). It holds only the baseline and recorded findings,
+  with retention; "Clear history" overwrites deleted content. The privileged helper
+  never touches it. `--no-history` writes nothing. eframe's own persistence stays
+  disabled (`ron`, `directories` banned).
 - Dependencies are minimised and checked with `cargo deny` (vulnerabilities, licenses,
   sources).
 
@@ -328,5 +359,4 @@ crates use `#![forbid(unsafe_code)]`.
 
 ## 7. Not Yet Decided
 
-- Persistence / SQLite (no requirement yet).
 - Background mode, tray icon, notifications, autostart (D10, postponed).

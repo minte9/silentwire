@@ -88,6 +88,9 @@ dep5() { sed -e 's/\r$//' -e 's/^[[:space:]]*$/./' -e 's/^/ /' "$1"; }
     echo " Ubuntu-Light.ttf (Canonical Ltd., Ubuntu-font-1.0),"
     echo " Hack-Regular.ttf (Source Foundry and Bitstream, MIT and Bitstream-Vera),"
     echo " egui-icons.ttf (subset of emoji-icon-font, MIT)."
+    echo " It also embeds the SQLite library (public domain,"
+    echo " https://www.sqlite.org/copyright.html), compiled in through the crate"
+    echo " libsqlite3-sys (ADR-0008)."
     echo " Their licence texts follow below; the licence texts of all embedded crates"
     echo " are in /usr/share/doc/silentwire/third-party-licenses.txt.gz."
     echo

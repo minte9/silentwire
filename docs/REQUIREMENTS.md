@@ -317,7 +317,7 @@ checking.
 
 **Priority:** Should have
 
-**Status:** Approved (2026-11-29, D73)
+**Status:** Approved (2026-11-29, D73; learning and finding window 10 minutes, D75)
 
 ### User Story
 
@@ -368,11 +368,11 @@ new appears and can review flags I missed while not looking at the window.
   removed and a snap revision segment replaced (`/snap/<name>/<revision>/…` becomes
   `/snap/<name>/*/…`) so that snap updates are not "new". A process whose executable
   path is unknown has no program key.
-- **Learning:** when the history is created or cleared, the first 60 minutes of
+- **Learning:** when the history is created or cleared, the first 10 minutes of
   monitoring (time with SilentWire running) only build the baseline. DET-010 and
   DET-011 do not fire during learning. The window shows that learning is in progress
   and the minutes left.
-- A first-seen finding stays on its socket while the socket exists, for at most 60
+- A first-seen finding stays on its socket while the socket exists, for at most 10
   minutes after the activity was first seen. After that the activity is simply part
   of the baseline.
 

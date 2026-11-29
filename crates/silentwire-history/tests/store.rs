@@ -24,7 +24,7 @@ use silentwire_history::{
 };
 
 const T0: i64 = 1_796_000_000;
-const LEARN: Duration = Duration::from_secs(3600);
+const LEARN: Duration = Duration::from_secs(600);
 
 /// A fresh, empty directory per test (not yet containing the history folder).
 fn scratch() -> PathBuf {

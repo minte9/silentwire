@@ -1,6 +1,6 @@
 # ADR-0008 — Local History in SQLite
 
-**Status:** Accepted (2026-11-29, D73)
+**Status:** Accepted (2026-11-29, D73); library linking amended to option B (2026-11-29, D74)
 **Date:** 2026-11-29
 **Amends:** ADR-0002 (SQLite deferred until a requirement needs persistence),
 ARCHITECTURE.md §5 ("nothing is written to disk"), ADR-0005 (package dependencies)
@@ -19,20 +19,23 @@ path unaffected.
 
 | | Option | For | Against | Verdict |
 |---|---|---|---|---|
-| A | `rusqlite` linked to Ubuntu's `libsqlite3` (3.31.1 on 20.04) | Security fixes come with Ubuntu updates; no C code compiled in our build; small binary; the library is installed on every Ubuntu desktop | Package gains `Depends: libsqlite3-0`; behaviour depends on the distribution's SQLite version (3.31 is enough for everything used) | **Proposed** |
-| B | `rusqlite` with `bundled` SQLite (C source compiled by `cc`) | Same SQLite everywhere, newest features | We ship and must update SQLite ourselves; C build in our pipeline; larger binary | Rejected |
+| A | `rusqlite` linked to Ubuntu's `libsqlite3` (3.31.1 on 20.04) | Security fixes come with Ubuntu updates; no C code compiled in our build; small binary; the library is installed on every Ubuntu desktop | Package gains `Depends: libsqlite3-0`. **Not possible:** current `rusqlite` (0.43) needs SQLite ≥ 3.37 (`sqlite3_changes64`); Ubuntu 20.04 has 3.31.1, so linking fails (found during M10) | Accepted in D73, then replaced (D74) |
+| B | `rusqlite` with `bundled` SQLite (C source compiled by `cc`) | Same SQLite everywhere (3.54.1 with rusqlite 0.43); no runtime package dependency | We ship and must update SQLite ourselves (by updating the crate); C build in our pipeline; larger binary | **Chosen (D74)** |
+| D | Old `rusqlite` release that still runs on SQLite 3.31 | Keeps option A | Years-old crate without newer fixes | Rejected (D74) |
 | C | Pure-Rust store (`redb`, `sled`) or plain files | No C library | Not SQLite (Product Owner choice); weaker tooling (`sqlite3` CLI for inspection) | Rejected |
 
 ## Decision
 
-1. **Library:** `rusqlite` (MIT) without the `bundled` feature, linked to the system
-   `libsqlite3.so.0`. Building needs `libsqlite3-dev` (already installed on the
-   reference machine). The `.deb` declares `libsqlite3-0 (>= 3.31.1)`. Exact crate
-   versions and the transitive crates are reported for approval before they are
-   added (CLAUDE.md dependency rule).
+1. **Library (amended, D74):** `rusqlite` 0.43 (MIT) with the `bundled` feature:
+   SQLite 3.54.1 (public domain) is compiled from the source shipped inside
+   `libsqlite3-sys` 0.40 and linked statically. New crates: `rusqlite`,
+   `libsqlite3-sys`, `fallible-iterator`, `fallible-streaming-iterator`, and
+   build-only `cc`, `find-msvc-tools`, `shlex`, `pkg-config`, `vcpkg`. The `.deb` needs
+   no SQLite package; its copyright file names SQLite. SQLite updates come with
+   `libsqlite3-sys` updates (checked by `cargo deny` advisories).
 2. **Code placement:**
    - `silentwire-core::baseline`: pure logic, no new dependency. It computes program
-     keys and activity keys, decides what is new, handles learning and the 60-minute
+     keys and activity keys, decides what is new, handles learning and the 10-minute (D75)
      first-seen window, and adds DET-010/DET-011 findings. Tested without a database.
    - New crate `silentwire-history`: the only crate that depends on `rusqlite`. It
      opens the file, creates and migrates the schema, loads the baseline, records
@@ -65,8 +68,8 @@ path unaffected.
 - SilentWire now writes to disk: one file per user, in the user's own data directory.
   ARCHITECTURE.md §5 and README describe what is stored and how to remove it (Clear
   history, or delete the directory).
-- One new runtime package dependency (`libsqlite3-0`) and about 8 new crates (exact
-  list for approval). `cargo deny` checks them like all others; the ban list keeps
-  `directories` and `ron`.
+- No new runtime package dependency; nine new crates (four of them build-only).
+  `cargo deny` checks them like all others; the ban list keeps `directories` and
+  `ron`.
 - NFR-003/NFR-004 are re-measured with history enabled.
 - A future background mode (D10) can reuse the same store.
