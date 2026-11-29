@@ -419,6 +419,70 @@ new appears and can review flags I missed while not looking at the window.
 
 ---
 
+## FR-007 — Desktop Notifications
+
+**Priority:** Should have
+
+**Status:** Draft (2026-11-29), for Product Owner approval together with ADR-0009 and the M11 plan
+
+### User Story
+
+As an Ubuntu user, I want SilentWire to tell me when something important appears,
+so that I do not have to watch the window to notice a remote shell or a new program
+on the network.
+
+### Acceptance Criteria
+
+- While SilentWire runs (its window may be minimized or covered by other windows), a
+  desktop notification is shown when a **notifiable finding** appears:
+  - any finding with severity **Warning** (DET-001, DET-002, DET-005, DET-006,
+    DET-007, DET-009);
+  - a **first-seen** finding (DET-010, DET-011).
+  Other Info findings (DET-003, DET-004) are not notified; they stay in the window
+  and the History view.
+- Findings already present in the first snapshot after start are not notified (they
+  are visible in the window). A finding is notified again only if it reappears more
+  than one hour after its last notification. A finding is identified by its rule and
+  explanation, as in the event log (FR-006).
+- **Content:** title "SilentWire: Warning" or "SilentWire: new network activity"
+  (first-seen), body "<rule>: <explanation>". Text from the system is cleaned for the
+  notification (control and invisible characters removed, notification markup
+  characters escaped) and the body is cut to 300 characters.
+- **Grouping and limits:** new notifiable findings of one snapshot are combined into
+  one notification ("3 new findings", the most severe first). At most one
+  notification per 10 seconds; at most 20 per hour. Beyond that, one final
+  notification says that more findings were left out and can be seen in the window
+  and History; notifications resume in the next hour.
+- The window also requests attention (taskbar or dock highlight) when it is not
+  focused and a notification is sent.
+- The user can turn notifications off for the current run with a checkbox in the
+  window, or for a whole run with `--no-notifications`. The window shows whether
+  notifications are on, off, or unavailable.
+- If notifications cannot be sent (the notification tool is missing or fails),
+  monitoring continues and the window says notifications are unavailable.
+- Notifications use the desktop's standard notification service through the
+  `notify-send` program (ADR-0009). Nothing is sent over the network.
+
+### Out of Scope
+
+- Keeping SilentWire running after its window is closed, a tray icon and autostart
+  (D10 stays in force for these; a separate requirement can follow).
+- Clicking a notification to open the window or a specific connection (the Ubuntu
+  20.04 notification tool cannot report clicks).
+- Sounds, user-chosen rules per finding, and saving the on/off choice between runs.
+
+### Known Limitations
+
+- Notifications appear only while SilentWire runs; closing the window stops them.
+- GNOME shows notifications on the lock screen by default, including their text
+  (process names, paths, addresses). This can be turned off in the system settings
+  (Notifications → Lock Screen Notifications).
+- During "Do Not Disturb", GNOME keeps notifications in the message list without
+  showing them.
+- Findings shorter than the refresh interval are missed, as everywhere (FR-001).
+
+---
+
 ## Non-Functional Requirements — Performance and Privacy
 
 **Status:** Approved (2026-11-27); NFR-003, NFR-004 revised and NFR-007 added after M3
