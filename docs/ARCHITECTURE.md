@@ -403,5 +403,5 @@ crates use `#![forbid(unsafe_code)]`.
 
 ## 7. Not Yet Decided
 
-- Background mode (running with the window closed) and tray icon (D10, postponed;
-  notifications are FR-007, start at login FR-008).
+- Nothing open: background mode and a tray icon are not planned (D84);
+  notifications are FR-007, start at login FR-008.
