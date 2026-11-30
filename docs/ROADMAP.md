@@ -19,6 +19,10 @@ Detailed milestone plans live in `docs/plans/`.
 | M11 — Notifications | Desktop notifications for Warnings and first-seen findings while SilentWire runs (notify-send), grouping and rate limits | FR-007 | FR-007, ADR-0009 and plan approved (D78); review fixes (D79) | Done (accepted 2026-11-29) |
 | M12 — Start at login | Optional XDG autostart entry (off by default), `--minimized` start | FR-008 | FR-008 and plan approved (D81); review fixes (D82) | Done (accepted 2026-11-29) |
 
+## Proposed (not yet planned or approved)
+
+- Clearer label for closed connections: sockets in TIME-WAIT have no owning process (the program already closed them and the kernel keeps them for about 60 seconds), so the Process column shows "closed, no owning process" instead of "unknown". Changes the FR-001 wording "explicitly marked as unknown" for these sockets; needs an FR-001 amendment and a plan before it becomes a milestone (D90).
+
 ## Postponed (after MVP monitoring works)
 
 - Background mode (running with the window closed) and tray icon: not planned (D84).
