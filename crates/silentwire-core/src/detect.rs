@@ -27,6 +27,10 @@ pub const COMMON_PORTS: [u16; 11] = [22, 53, 80, 443, 853, 993, 995, 465, 587, 1
 /// remote addresses is flagged.
 pub const MANY_REMOTES_THRESHOLD: usize = 50;
 
+/// DET-005: the text between the process label and the address count. Everything
+/// before its last occurrence is the finding's identity ([`Finding::identity`]).
+pub(crate) const DET005_COUNT_INTRO: &str = " is connected to ";
+
 /// DET-007: shells and network relay tools, matched against the process name and the
 /// file name of the executable.
 pub const SHELL_AND_RELAY_NAMES: [&str; 15] = [
@@ -245,7 +249,7 @@ pub fn det005_many_remotes(process: &Process, distinct_remotes: usize) -> Option
         rule: Rule::Det005,
         severity: Severity::Warning,
         explanation: format!(
-            "{} is connected to {distinct_remotes} different remote addresses.",
+            "{}{DET005_COUNT_INTRO}{distinct_remotes} different remote addresses.",
             process_label(process)
         ),
     })
@@ -1073,6 +1077,40 @@ mod tests {
             f.explanation,
             "Process `x` (PID 9) is connected to 51 different remote addresses."
         );
+    }
+
+    #[test]
+    fn det005_identity_ignores_the_count_but_not_the_process() {
+        let p = proc_with(9, Executable::Unknown);
+        let a = det005_many_remotes(&p, 68).unwrap();
+        let b = det005_many_remotes(&p, 55).unwrap();
+        assert_ne!(a.explanation, b.explanation);
+        assert_eq!(a.identity(), "Process `x` (PID 9)");
+        assert_eq!(a.identity(), b.identity());
+        let other = det005_many_remotes(&proc_with(10, Executable::Unknown), 68).unwrap();
+        assert_ne!(a.identity(), other.identity());
+        // A process name containing the intro text cannot shift the identity: only
+        // the last occurrence counts (and `comm` is too short to hold it anyway).
+        let mut tricky = proc_with(9, Executable::Unknown);
+        tricky.name = "x is connected to".into();
+        let t = det005_many_remotes(&tricky, 51).unwrap();
+        assert_eq!(t.identity(), "Process `x is connected to` (PID 9)");
+    }
+
+    #[test]
+    fn identity_of_other_rules_is_the_whole_explanation() {
+        let f = Finding {
+            rule: Rule::Det004,
+            severity: Severity::Info,
+            explanation: "Process `x` is connected to 203.0.113.5 on port 4444.".into(),
+        };
+        assert_eq!(f.identity(), f.explanation);
+        let odd = Finding {
+            rule: Rule::Det005,
+            severity: Severity::Warning,
+            explanation: "no intro".into(),
+        };
+        assert_eq!(odd.identity(), "no intro");
     }
 
     fn snapshot(sockets: Vec<Socket>) -> Snapshot {

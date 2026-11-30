@@ -361,7 +361,9 @@ new appears and can review flags I missed while not looking at the window.
 
 - A finding of any rule is recorded once when it appears. While it stays, its
   last-seen time is updated. If it disappears and appears again, that is a new event.
-  A finding is identified by its rule and explanation text.
+  A finding is identified by its rule and explanation text; for DET-005 the address
+  count is left out (rule and process), so a changing count continues the same event,
+  which keeps the explanation of when it was first seen (D85).
 - The window has a History view: newest first, with columns First seen, Last seen,
   Severity, Rule and Explanation (escaped like all other untrusted text). It shows the
   newest 1,000 events.
@@ -423,7 +425,7 @@ new appears and can review flags I missed while not looking at the window.
 
 **Priority:** Should have
 
-**Status:** Approved (2026-11-29, D78; limits and retry refined after the M11 reviews, D79)
+**Status:** Approved (2026-11-29, D78; limits and retry refined after the M11 reviews, D79; DET-005 identity without the count, D85)
 
 ### User Story
 
@@ -442,8 +444,9 @@ on the network.
   and the History view.
 - Findings already present in the first snapshot after start are not notified (they
   are visible in the window). A finding is notified again only if it reappears more
-  than one hour after its last notification. A finding is identified by its rule and
-  explanation, as in the event log (FR-006).
+  than one hour after its last notification. A finding is identified as in the event
+  log (FR-006): by its rule and explanation, for DET-005 without the address count
+  (D85), so a changing count is not a new finding.
 - **Content:** title "SilentWire: Warning" or "SilentWire: new network activity"
   (first-seen), body "<rule>: <explanation>". Text from the system is cleaned for the
   notification (control and invisible characters removed, notification markup

@@ -192,6 +192,67 @@ fn events_appear_continue_and_reappear() {
 }
 
 #[test]
+fn a_changing_det005_count_continues_one_event() {
+    let root = scratch();
+    let path = history_path(&root);
+    let (mut history, mut baseline) = open(&path, T0);
+    let many = |n: usize| Finding {
+        rule: Rule::Det005,
+        severity: Severity::Warning,
+        explanation: format!(
+            "Process `chrome` (PID 10047) is connected to {n} different remote addresses."
+        ),
+    };
+    for (i, n) in [68, 67, 66, 64].into_iter().enumerate() {
+        history
+            .record(
+                &mut baseline,
+                &snapshot(vec![many(n)]),
+                Changes::default(),
+                T0 + 2 * i as i64,
+            )
+            .unwrap();
+    }
+    history.flush(&mut baseline, T0 + 6).unwrap();
+    let events = history.recent_events(10).unwrap();
+    assert_eq!(events.len(), 1, "one event, not one per count");
+    assert_eq!(
+        events[0].explanation,
+        "Process `chrome` (PID 10047) is connected to 68 different remote addresses.",
+        "the explanation of when it was first seen"
+    );
+    assert_eq!(events[0].last_seen, T0 + 6);
+
+    // Gone, then back with another count: a new event (FR-006). Another process is
+    // another event.
+    history
+        .record(&mut baseline, &snapshot(vec![]), Changes::default(), T0 + 8)
+        .unwrap();
+    let mut other = many(70);
+    other.explanation = other.explanation.replace("PID 10047", "PID 2222");
+    history
+        .record(
+            &mut baseline,
+            &snapshot(vec![many(52), other]),
+            Changes::default(),
+            T0 + 10,
+        )
+        .unwrap();
+    let events = history.recent_events(10).unwrap();
+    assert_eq!(events.len(), 3);
+    assert!(
+        events
+            .iter()
+            .any(|e| e.explanation.contains("(PID 10047) is connected to 52"))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e.explanation.contains("(PID 2222) is connected to 70"))
+    );
+}
+
+#[test]
 fn reopening_keeps_baseline_progress_and_events() {
     let root = scratch();
     let path = history_path(&root);

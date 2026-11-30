@@ -260,6 +260,24 @@ pub struct Finding {
     pub explanation: String,
 }
 
+impl Finding {
+    /// The text that identifies this finding together with its rule, for repeat
+    /// suppression of notifications (FR-007) and for the event log (FR-006): the
+    /// explanation without values that change while the finding lasts. For DET-005
+    /// that is the process label without the address count (D85), so a changing
+    /// count does not make a new finding; for every other rule the whole explanation.
+    pub fn identity(&self) -> &str {
+        match self.rule {
+            Rule::Det005 => self
+                .explanation
+                .rfind(crate::detect::DET005_COUNT_INTRO)
+                .and_then(|end| self.explanation.get(..end))
+                .unwrap_or(&self.explanation),
+            _ => &self.explanation,
+        }
+    }
+}
+
 /// A process holding a socket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {

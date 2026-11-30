@@ -187,7 +187,8 @@ reused across snapshots so the username cache persists.
   sets `journal_mode=WAL`, `synchronous=NORMAL`, `secure_delete=ON` and a WAL size
   limit, creates or checks schema version 1 and refuses unexpected schema objects
   (triggers, views). Texts read back are length-bounded. `record` inserts new findings at once
-  (identified by rule and explanation), batches last-seen updates and baseline
+  (identified by rule and `Finding::identity`: the explanation, for DET-005 without
+  the address count, D85), batches last-seen updates and baseline
   changes to at most one transaction per minute unless something is new, caps new
   events at 200 per snapshot and trims to 10,000 in the inserting transaction (D76),
   and runs retention at open and hourly (30 days, 90-day baseline). `clear` deletes
