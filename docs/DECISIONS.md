@@ -93,3 +93,4 @@ Decisions taken by the Product Owner. Architectural decisions are elaborated in
 | D86 | 2026-11-30 | Product Owner approved merging the D85 fix into `master` ("ok, merge please"), together with the D84 documentation commit it is based on. Version stays 0.6.0 (no bump approved). Merged locally; no push. | ROADMAP.md |
 | D87 | 2026-11-30 | Product Owner approved version 0.6.1 for the D85 fix and building the package ("ok"). Bumped on `release-0.6.1`; merging into `master` still needs approval. | Cargo.toml, packaging/changelog |
 | D88 | 2026-11-30 | Product Owner approved merging `release-0.6.1` into `master` ("merge please"); fast-forward to the 0.6.1 version commit. Merged locally; no push. | ROADMAP.md |
+| D89 | 2026-11-30 | Product Owner installed the 0.6.1 package and confirmed the D85 fix live ("ok, it works"): Chrome over 50 remote addresses gives one DET-005 notification per process instead of one per count change. Fix accepted. | ROADMAP.md |
