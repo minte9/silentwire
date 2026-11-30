@@ -19,10 +19,6 @@ Detailed milestone plans live in `docs/plans/`.
 | M11 — Notifications | Desktop notifications for Warnings and first-seen findings while SilentWire runs (notify-send), grouping and rate limits | FR-007 | FR-007, ADR-0009 and plan approved (D78); review fixes (D79) | Done (accepted 2026-11-29) |
 | M12 — Start at login | Optional XDG autostart entry (off by default), `--minimized` start | FR-008 | FR-008 and plan approved (D81); review fixes (D82) | Done (accepted 2026-11-29) |
 
-## Proposed (not yet planned or approved)
-
-- Clearer owner label for closed connections: sockets in TIME-WAIT (and similar kernel-held sockets) have no owner, so the User column shows "unknown" although nothing is missing. The Process column already shows "none", and both cells explain this in their hover text. Proposal: show a label such as "none" in the User column as well. Changes the FR-001 wording that the owner is "explicitly marked as unknown"; needs an FR-001 amendment and a plan before it becomes a milestone (D90, corrected by D92).
-
 ## Postponed (after MVP monitoring works)
 
 - Background mode (running with the window closed) and tray icon: not planned (D84).

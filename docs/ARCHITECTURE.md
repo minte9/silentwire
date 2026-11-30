@@ -72,7 +72,8 @@ reused across snapshots so the username cache persists.
 
 - The socket owner UID comes directly from `/proc/net/*`. Kernel timewait minisockets
   (TIME_WAIT and orphaned FIN-WAIT-2 sockets, recognised by their 12-field line) have
-  no owner (the kernel reports UID 0) and are marked unknown.
+  no owner (the kernel reports UID 0) and are marked unknown (`Owner::Unknown`); the
+  window shows this owner as `none` (FR-001, D93).
 - Usernames are resolved from `/etc/passwd` only (ADR-0006). If a UID is not listed
   there, the numeric UID is displayed in place of the username.
 - A socket inode of 0 means the socket cannot be attributed to a process; it is never

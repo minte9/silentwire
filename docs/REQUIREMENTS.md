@@ -4,7 +4,7 @@
 
 **Priority:** Must have
 
-**Status:** Approved (2026-11-27, with owning UID and username clarification; scope, shared-socket and username clarifications 2026-11-27; known limitations extended after M1, M2 and M3, validation updated after M2, 2026-11-27)
+**Status:** Approved (2026-11-27, with owning UID and username clarification; scope, shared-socket and username clarifications 2026-11-27; known limitations extended after M1, M2 and M3, validation updated after M2, 2026-11-27; owner of kernel-held sockets shown as none, 2026-11-30, D93)
 
 ### User Story
 
@@ -34,8 +34,8 @@ network namespace, subject to operating system permissions and snapshot timing.
 - Each connection displays the UID of the user owning the socket.
 - Each connection displays the username of the owning user when it can be resolved.
 - If the username cannot be resolved locally, the numeric UID is displayed in its place.
-- If the owning UID cannot be determined (for example, TIME_WAIT sockets), the owner is
-  explicitly marked as unknown.
+- If the socket has no owner (kernel-held sockets such as TIME_WAIT), the owner is
+  explicitly shown as none, with an explanation on hover (D93).
 - The connection list refreshes automatically every 2 seconds (fixed interval).
 - The user interface remains responsive during refreshes.
 - The application runs without root privileges.

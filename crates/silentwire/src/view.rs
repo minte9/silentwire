@@ -29,7 +29,7 @@ pub const STALE_AFTER: Duration = Duration::from_secs(6);
 
 pub const HINT_USER_NO_NAME: &str =
     "This user ID has no entry in /etc/passwd, so only the number is shown.";
-pub const HINT_USER_UNKNOWN: &str =
+pub const HINT_USER_NONE: &str =
     "A closing connection kept by the kernel (TIME-WAIT or similar). It no longer has an owner.";
 pub const HINT_PROCESS_UNKNOWN: &str = "Held by a process of another user or by a protected process, \
      which cannot be read without elevated privileges, or the socket changed during the scan.";
@@ -235,7 +235,8 @@ pub fn flagged_text(flagged: usize) -> String {
     format!("{flagged} flagged for review")
 }
 
-/// `name (uid)`, the UID alone if the name is unknown, or `unknown` without an owner.
+/// `name (uid)`, the UID alone if the name is unknown, or `none` for a socket without
+/// an owner (kernel-held, such as TIME-WAIT; FR-001, D93), like the Process column.
 pub fn user_cell(owner: &Owner) -> Cell {
     match owner {
         Owner::Known {
@@ -252,7 +253,7 @@ pub fn user_cell(owner: &Owner) -> Cell {
             uid,
             username: None,
         } => Cell::with_hint(uid.to_string(), HINT_USER_NO_NAME),
-        Owner::Unknown => Cell::with_hint("unknown", HINT_USER_UNKNOWN),
+        Owner::Unknown => Cell::with_hint("none", HINT_USER_NONE),
     }
 }
 
@@ -563,7 +564,7 @@ mod tests {
         );
         assert_eq!(
             user_cell(&Owner::Unknown),
-            Cell::with_hint("unknown", HINT_USER_UNKNOWN)
+            Cell::with_hint("none", HINT_USER_NONE)
         );
     }
 
