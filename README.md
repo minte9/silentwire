@@ -18,9 +18,9 @@ Building needs the development setup described under "Building and Checking" bel
 `desktop-file-utils`).
 
 ```bash
-scripts/build-deb.sh               # builds and verifies target/deb/silentwire_0.6.0_amd64.deb
-dpkg-deb -I target/deb/silentwire_0.6.0_amd64.deb      # review before installing:
-dpkg-deb -c target/deb/silentwire_0.6.0_amd64.deb      # package info and file list
+scripts/build-deb.sh  # builds and verifies target/deb/silentwire_0.6.0_amd64.deb
+dpkg-deb -I target/deb/silentwire_0.6.0_amd64.deb  # review before installing:
+dpkg-deb -c target/deb/silentwire_0.6.0_amd64.deb  # package info and file list
 (cd target/deb && sha256sum -c silentwire_0.6.0_amd64.deb.sha256)  # unchanged since build
 sudo apt install ./target/deb/silentwire_0.6.0_amd64.deb
 ```
