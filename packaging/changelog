@@ -1,3 +1,11 @@
+silentwire (0.6.2) focal; urgency=low
+
+  * The User column shows "none" instead of "unknown" for sockets without an
+    owner (TIME-WAIT and similar kernel-held sockets), like the Process
+    column (FR-001, D93).
+
+ -- minte9 <noreply@localhost>  Mon, 30 Nov 2026 00:00:00 +0000
+
 silentwire (0.6.1) focal; urgency=low
 
   * DET-005 (connections to many remote addresses) is notified and recorded
