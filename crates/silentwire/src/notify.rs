@@ -101,7 +101,17 @@ pub struct Notice {
     pub critical: bool,
 }
 
+/// A finding as identified for repeat suppression: its rule and
+/// [`Finding::identity`](silentwire_core::Finding::identity).
 type Key = (Rule, Arc<str>);
+
+/// A finding waiting to be notified: its key, severity and the explanation shown.
+#[derive(Debug, Clone)]
+struct Item {
+    key: Key,
+    severity: Severity,
+    text: Arc<str>,
+}
 
 /// Decides which findings are notified (FR-007). Times are monotonic seconds.
 #[derive(Debug, Default)]
@@ -113,7 +123,7 @@ pub struct Policy {
     /// Notifiable findings present in the previous snapshot.
     present: HashSet<Key>,
     /// Findings that appeared but were not notified yet, in order of appearance.
-    pending: Vec<(Key, Severity)>,
+    pending: Vec<Item>,
     /// Times of notifications in the rolling hour.
     sent: VecDeque<i64>,
     /// Times of those that contained only first-seen (Info) findings.
@@ -132,13 +142,17 @@ impl Policy {
     /// kept for later.
     pub fn decide(&mut self, snapshot: &Snapshot, now: i64, enabled: bool) -> Option<Notice> {
         // Notifiable findings of this snapshot, each once, in snapshot order.
-        let mut current: Vec<(Key, Severity)> = Vec::new();
+        let mut current: Vec<Item> = Vec::new();
         let mut keys: HashSet<Key> = HashSet::new();
         for finding in snapshot.sockets.iter().flat_map(|s| &s.findings) {
             if notifiable(finding.rule, finding.severity) {
-                let key = (finding.rule, Arc::from(finding.explanation.as_str()));
+                let key = (finding.rule, Arc::from(finding.identity()));
                 if keys.insert(key.clone()) {
-                    current.push((key, finding.severity));
+                    current.push(Item {
+                        key,
+                        severity: finding.severity,
+                        text: Arc::from(finding.explanation.as_str()),
+                    });
                 }
             }
         }
@@ -150,9 +164,21 @@ impl Policy {
             self.present = keys;
             return None;
         }
-        let appeared: Vec<(Key, Severity)> = current
+        // A held finding is sent with its latest explanation (e.g. DET-005 count).
+        if !self.pending.is_empty() {
+            let latest: HashMap<&Key, &Arc<str>> =
+                current.iter().map(|item| (&item.key, &item.text)).collect();
+            for held in &mut self.pending {
+                if let Some(text) = latest.get(&held.key) {
+                    held.text = Arc::clone(text);
+                }
+            }
+        }
+        let appeared: Vec<Item> = current
             .into_iter()
-            .filter(|(key, _)| !self.present.contains(key) && !self.notified.contains_key(key))
+            .filter(|item| {
+                !self.present.contains(&item.key) && !self.notified.contains_key(&item.key)
+            })
             .collect();
         self.present = keys;
         if !enabled {
@@ -183,22 +209,26 @@ impl Policy {
 
         let room = MAX_PER_HOUR.saturating_sub(self.sent.len());
         let room_info = room.min(MAX_INFO_PER_HOUR.saturating_sub(self.sent_info.len()));
-        let has_warning = self.pending.iter().any(|(_, s)| *s == Severity::Warning);
-        let batch: Vec<(Key, Severity)> = if room > 0 && (has_warning || room_info > 0) {
+        let has_warning = self
+            .pending
+            .iter()
+            .any(|item| item.severity == Severity::Warning);
+        let batch: Vec<Item> = if room > 0 && (has_warning || room_info > 0) {
             std::mem::take(&mut self.pending)
         } else {
             // No room: first-seen findings are dropped (not marked as notified);
             // Warnings stay pending until there is room.
             let before = self.pending.len();
-            self.pending.retain(|(_, s)| *s == Severity::Warning);
+            self.pending
+                .retain(|item| item.severity == Severity::Warning);
             self.left_out |= self.pending.len() < before || !self.pending.is_empty();
             Vec::new()
         };
         if batch.is_empty() {
             return self.left_out_note(now);
         }
-        for (key, _) in &batch {
-            self.notified.insert(key.clone(), now);
+        for item in &batch {
+            self.notified.insert(item.key.clone(), now);
         }
         self.sent.push_back(now);
         if !has_warning {
@@ -210,16 +240,17 @@ impl Policy {
 
     /// Adds a finding to `pending` (bounded; a Warning may replace a first-seen
     /// finding when full).
-    fn queue(&mut self, item: (Key, Severity)) {
-        if self.pending.iter().any(|(k, _)| *k == item.0) {
+    fn queue(&mut self, item: Item) {
+        if let Some(held) = self.pending.iter_mut().find(|p| p.key == item.key) {
+            held.text = item.text; // the latest explanation (e.g. DET-005 count)
             return;
         }
         if self.pending.len() >= MAX_PENDING {
-            let replace = (item.1 == Severity::Warning)
+            let replace = (item.severity == Severity::Warning)
                 .then(|| {
                     self.pending
                         .iter()
-                        .position(|(_, s)| *s != Severity::Warning)
+                        .position(|p| p.severity != Severity::Warning)
                 })
                 .flatten();
             match replace {
@@ -258,15 +289,15 @@ impl Policy {
 
 /// One notice for the findings of one decision: Warnings first, then by rule, then in
 /// order of appearance (never by text other programs choose).
-fn build_notice(mut findings: Vec<(Key, Severity)>) -> Notice {
-    findings.sort_by_key(|((rule, _), severity)| (std::cmp::Reverse(*severity), rule.id()));
+fn build_notice(mut findings: Vec<Item>) -> Notice {
+    findings.sort_by_key(|item| (std::cmp::Reverse(item.severity), item.key.0.id()));
     let warnings = findings
         .iter()
-        .filter(|(_, s)| *s == Severity::Warning)
+        .filter(|item| item.severity == Severity::Warning)
         .count();
     let first = findings
         .first()
-        .map(|((rule, text), _)| format!("{}: {text}", rule.id()))
+        .map(|item| format!("{}: {}", item.key.0.id(), item.text))
         .unwrap_or_default();
     let body = match (findings.len(), warnings) {
         (0 | 1, _) => first,
@@ -746,6 +777,89 @@ mod tests {
             policy
                 .decide(&snapshot(vec![warn("x")]), T0 + REPEAT_AFTER_SECS + 1, true)
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn a_changing_det005_count_is_the_same_finding() {
+        let many = |pid: u32, n: usize| {
+            finding(
+                Rule::Det005,
+                Severity::Warning,
+                &format!(
+                    "Process `chrome` (PID {pid}) is connected to {n} different remote addresses."
+                ),
+            )
+        };
+        let mut policy = started();
+        let notice = policy
+            .decide(&snapshot(vec![many(10047, 68)]), T0, true)
+            .unwrap();
+        assert_eq!(
+            notice.body,
+            "DET-005: Process `chrome` (PID 10047) is connected to 68 different remote addresses."
+        );
+        // The count changes every snapshot (the reported case): no new notification.
+        for (i, n) in [67, 66, 64, 65, 55].into_iter().enumerate() {
+            let at = T0 + 20 * (i as i64 + 1);
+            assert_eq!(
+                policy.decide(&snapshot(vec![many(10047, n)]), at, true),
+                None
+            );
+        }
+        // Gone and back with another count within the hour: still the same finding.
+        assert_eq!(policy.decide(&snapshot(vec![]), T0 + 200, true), None);
+        assert_eq!(
+            policy.decide(&snapshot(vec![many(10047, 51)]), T0 + 220, true),
+            None
+        );
+        // Another process is another finding.
+        let notice = policy
+            .decide(
+                &snapshot(vec![many(10047, 51), many(2222, 60)]),
+                T0 + 240,
+                true,
+            )
+            .unwrap();
+        assert!(notice.body.contains("(PID 2222) is connected to 60"));
+    }
+
+    #[test]
+    fn a_held_det005_finding_is_sent_once_with_its_latest_count() {
+        let many = |n: usize| {
+            finding(
+                Rule::Det005,
+                Severity::Warning,
+                &format!(
+                    "Process `chrome` (PID 7) is connected to {n} different remote addresses."
+                ),
+            )
+        };
+        let mut policy = started();
+        assert!(
+            policy
+                .decide(&snapshot(vec![warn("a")]), T0, true)
+                .is_some()
+        );
+        // Held by the 10 s spacing while its count changes.
+        assert_eq!(
+            policy.decide(&snapshot(vec![warn("a"), many(60)]), T0 + 2, true),
+            None
+        );
+        assert_eq!(
+            policy.decide(&snapshot(vec![warn("a"), many(61)]), T0 + 4, true),
+            None
+        );
+        let notice = policy
+            .decide(&snapshot(vec![warn("a"), many(63)]), T0 + 10, true)
+            .unwrap();
+        assert_eq!(
+            notice.body,
+            "DET-005: Process `chrome` (PID 7) is connected to 63 different remote addresses."
+        );
+        assert_eq!(
+            policy.decide(&snapshot(vec![warn("a"), many(64)]), T0 + 30, true),
+            None
         );
     }
 

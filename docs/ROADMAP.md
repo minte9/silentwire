@@ -21,5 +21,5 @@ Detailed milestone plans live in `docs/plans/`.
 
 ## Postponed (after MVP monitoring works)
 
-- Background mode (running with the window closed), tray icon (D10). Notifications are FR-007 (M11), start at login FR-008 (M12).
+- Background mode (running with the window closed) and tray icon: not planned (D84).
 - Full connection history (out of scope, PRODUCT.md §7; a history of findings is FR-006).

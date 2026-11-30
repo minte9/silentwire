@@ -171,8 +171,12 @@ pub fn default_path() -> Result<PathBuf, HistoryError> {
         .ok_or(HistoryError::NoHome)
 }
 
-/// A finding as identified in the event log.
+/// A finding as identified in the event log: rule identifier and
+/// [`Finding::identity`](silentwire_core::Finding::identity).
 type EventKey = (&'static str, Arc<str>);
+
+/// A new event: severity label and the explanation stored for it.
+type NewEvent = (&'static str, Arc<str>);
 
 /// An event that was present in the previous snapshot.
 #[derive(Debug, Clone, Copy)]
@@ -285,13 +289,20 @@ impl History {
         changes: Changes,
         now: i64,
     ) -> Result<bool, HistoryError> {
-        // The findings of this snapshot, each once.
-        let mut current: HashMap<EventKey, &'static str> = HashMap::new();
+        // The findings of this snapshot, each once. A finding whose explanation
+        // changes while its identity stays (DET-005 count, D85) is one event that
+        // keeps the explanation of when it was first seen.
+        let mut current: HashMap<EventKey, NewEvent> = HashMap::new();
         for socket in &snapshot.sockets {
             for finding in &socket.findings {
                 current
-                    .entry((finding.rule.id(), Arc::from(finding.explanation.as_str())))
-                    .or_insert(finding.severity.label());
+                    .entry((finding.rule.id(), Arc::from(finding.identity())))
+                    .or_insert_with(|| {
+                        (
+                            finding.severity.label(),
+                            Arc::from(finding.explanation.as_str()),
+                        )
+                    });
             }
         }
         let vanished: Vec<EventKey> = self
@@ -306,7 +317,7 @@ impl History {
             }
         }
         let mut new_events = Vec::new();
-        for (key, severity) in current {
+        for (key, new_event) in current {
             match self.open.get_mut(&key) {
                 Some(event) => {
                     if event.last_seen != now {
@@ -314,7 +325,7 @@ impl History {
                         event.dirty = true;
                     }
                 }
-                None => new_events.push((key, severity)),
+                None => new_events.push((key, new_event)),
             }
         }
         // A flood of new findings is cut per snapshot (D76); which ones of that
@@ -344,19 +355,19 @@ impl History {
     fn write(
         &mut self,
         baseline: &mut Baseline,
-        new_events: Vec<(EventKey, &'static str)>,
+        new_events: Vec<(EventKey, NewEvent)>,
         now: i64,
     ) -> Result<bool, HistoryError> {
         let mut changed = !new_events.is_empty();
         let tx = self.conn.transaction()?;
         let mut inserted = Vec::new();
-        for ((rule, explanation), severity) in new_events {
+        for (key, (severity, explanation)) in new_events {
             tx.execute(
                 "INSERT INTO events (first_seen, last_seen, rule, severity, explanation) \
                  VALUES (?1, ?1, ?2, ?3, ?4)",
-                params![now, rule, severity, explanation.as_ref()],
+                params![now, key.0, severity, explanation.as_ref()],
             )?;
-            inserted.push(((rule, explanation), tx.last_insert_rowid()));
+            inserted.push((key, tx.last_insert_rowid()));
         }
         for event in self.open.values().chain(&self.closed).filter(|e| e.dirty) {
             tx.execute(

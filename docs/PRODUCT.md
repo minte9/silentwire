@@ -52,7 +52,7 @@ Users have limited visibility into which applications communicate with external 
 - Cloud services.
 - Windows and macOS support.
 - Reverse DNS lookups, GeoIP, and threat-intelligence lists (no network access in the MVP).
-- Background mode (running with the window closed) and tray icon (postponed, D10). Desktop notifications while SilentWire runs (D78, FR-007) and starting at login (D81, FR-008) are in scope.
+- Background mode (running with the window closed) and tray icon (not planned, D84). Desktop notifications while SilentWire runs (D78, FR-007) and starting at login (D81, FR-008) are in scope.
 - Monitoring of other network namespaces (e.g. Docker containers).
 - Persistence of full connection history. (A local history of findings and a baseline
   of network activity is in scope since D73, FR-006.)
