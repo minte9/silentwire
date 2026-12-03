@@ -1,3 +1,15 @@
+silentwire (0.6.3) focal; urgency=low
+
+  * Show all processes works on kernels with more capabilities than the
+    system's libcap-ng knows (Ubuntu 20.04 with the HWE kernel 5.15): the
+    helper drops its own privileges instead of using setpriv, checks the
+    result, and makes itself not dumpable (FR-004, D95, D96).
+  * A failed start names its cause (own exit codes and the first error line)
+    instead of always "administrator access was not granted".
+  * No longer depends on util-linux.
+
+ -- minte9 <noreply@localhost>  Thu, 03 Dec 2026 00:00:00 +0000
+
 silentwire (0.6.2) focal; urgency=low
 
   * The User column shows "none" instead of "unknown" for sockets without an

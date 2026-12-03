@@ -8,7 +8,7 @@ deserve a closer look — with a plain-language explanation of why.
 - **Runs as you.** It runs as your normal user and refuses to start as root.
 - **Watches, never blocks.** It does not change firewall rules or stop any traffic.
 
-**Status:** early development (version 0.6.2). Tested on Ubuntu 20.04, GNOME on X11.
+**Status:** early development (version 0.6.3). Tested on Ubuntu 20.04, GNOME on X11.
 
 ## What it shows
 
