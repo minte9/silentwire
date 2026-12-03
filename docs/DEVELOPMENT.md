@@ -16,7 +16,9 @@ A milestone is done only when **all** of the following hold:
 4. **Mandatory checks** — every check in section 2 passes with no warnings suppressed
    without a written justification in the code.
 5. **Manual validation** — the milestone's manual validation commands were run on the
-   reference machine and the results are included in the completion report.
+   reference machine and the results are included in the completion report, with the
+   test environment recorded (§5.0). Privileged changes are validated on every system
+   of the kernel test matrix (§5.4).
 6. **Performance** — applicable performance targets (NFRs in `REQUIREMENTS.md`) were
    measured with the documented method and the results are reported.
 7. **Reviews** — `architecture-reviewer`, `code-reviewer` and `security-reviewer` were
@@ -119,6 +121,19 @@ Run on the reference machine after every package build intended for use (M6). Th
 `sudo` commands are run by the Product Owner (D53). Record the results in the
 milestone completion report.
 
+### 5.0 Record the test environment
+
+Before every installation test, and in every completion report with manual checks,
+record (D95):
+
+```bash
+lsb_release -ds; uname -r; cat /proc/sys/kernel/cap_last_cap
+dpkg-query -W -f='${Package} ${Version}\n' libcap-ng0 policykit-1 pkexec 2>/dev/null
+```
+
+A result is valid for the recorded system only. One passing machine does not show
+that the whole supported range works (Ubuntu 20.04 alone ships kernels 5.4 to 5.15).
+
 ### 5.1 Build and review the package before installing
 
 ```bash
@@ -153,7 +168,7 @@ dpkg --verify silentwire && echo "installed files match the package"
 |---|---|---|---|
 | 7 | Cancel | Click "Show all processes…", then Cancel in the password dialog | "Administrator access was not granted; showing your own processes only." Nothing else changes |
 | 8 | Start | Click "Show all processes…", enter the administrator password | Within about 2 s: "Administrator access active"; status "processes: all users, …"; connections of root, mysql, avahi etc. show their process |
-| 9 | Helper identity | See the commands below the table | `nobody /usr/lib/silentwire/silentwire-helper`; `Uid:` 65534 four times; `CapEff` and `CapBnd` `0000000000080004`; `NoNewPrivs: 1` |
+| 9 | Helper identity | See the commands below the table | `nobody /usr/lib/silentwire/silentwire-helper`; `Uid:` and `Gid:` 65534 four times; `Groups:` empty; `CapPrm`, `CapEff` and `CapBnd` `0000000000080004`; `CapInh` and `CapAmb` `0000000000000000`; `NoNewPrivs: 1` |
 | 10 | Window unprivileged | See the commands below the table | The user's UID; `CapEff: 0000000000000000` |
 | 11 | Helper opens no sockets and writes no files (NFR-006) | See the commands below the table (needs `sudo`) | `0`, then no output |
 | 12 | Stop | Click Stop; then `pgrep -f 'silentwire-helper$'` | Status back to "processes: N of M readable"; no output (helper ended) |
@@ -165,7 +180,7 @@ Checks 9 to 11, while the helper is active:
 ```bash
 # 9: the helper's user, rights and no_new_privs
 H=$(pgrep -f 'silentwire-helper$'); ps -o user=,cmd= -p "$H"
-grep -E '^(Uid|CapEff|CapBnd|NoNewPrivs)' /proc/$H/status
+grep -E '^(Uid|Gid|Groups|Cap|NoNewPrivs)' /proc/$H/status
 # 10: the window has no rights
 grep -E '^(Uid|CapEff)' /proc/$(pgrep -x silentwire)/status
 # 11: no sockets; no network use and no files opened for writing during 20 s
@@ -173,6 +188,14 @@ sudo ls -l /proc/$H/fd | grep -c socket
 # Trace the helper for 20 s (10 refreshes); print socket use and files opened for writing:
 sudo timeout 20 strace -f -p "$H" -e trace=socket,connect,sendto,openat 2>&1 \
     | grep -E 'socket\(|connect\(|sendto\(|O_WRONLY|O_RDWR|O_CREAT'
+```
+
+Before installing a build of a privileged change, check the helper's privilege drop
+directly (needs `sudo`; it exits at once because its input is empty):
+
+```bash
+sudo target/release/silentwire-helper </dev/null; echo "exit=$?"
+# expect: SWH3 READY 65534 0000000000080004   exit=0
 ```
 
 ### 5.3 Remove
@@ -184,3 +207,23 @@ ls /usr/lib/silentwire /usr/bin/silentwire   # expect: No such file or directory
 ```
 
 Reinstall with the command from 5.2 to keep using it.
+
+### 5.4 Privileged changes: kernel test matrix and visible failures
+
+A **privileged change** is any change to the helper, the wrapper, the polkit policy,
+the privilege drop, or the package's privileged files. For it (D95):
+
+1. **Kernel test matrix.** Checks 7 to 14 run on every system below, each with its
+   environment recorded (§5.0). A system that was not available is reported as
+   "not tested", never as passed.
+
+   | System | Kernel | `cap_last_cap` |
+   |---|---|---|
+   | Ubuntu 20.04, original kernel (reference machine, §4.1) | 5.4 | 37 |
+   | Ubuntu 20.04, HWE kernel | 5.15 | 40 |
+   | Newest supported Ubuntu LTS | as shipped | as shipped |
+
+2. **Visible failures.** Every failure between the "Show all processes…" button and a
+   working helper produces a message that names its cause, through its own exit code
+   or the start chain's first error line, never only a generic "not authorized".
+   Each new failure path gets an automated test.

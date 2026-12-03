@@ -148,18 +148,20 @@ mod packaging_tests {
         assert_eq!(policy.matches(">auth_admin</allow_").count(), 3);
 
         let wrapper = include_str!("../../../packaging/silentwire-helper-start.sh");
-        assert!(wrapper.contains("exec /usr/bin/setpriv"));
-        assert!(wrapper.contains("--reuid=65534 --regid=65534 --clear-groups"));
+        // The helper drops its own privileges (D95); setpriv is no longer used.
+        let commands: Vec<&str> = wrapper
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+            .collect();
+        assert!(commands.iter().all(|line| !line.contains("setpriv")));
         assert!(wrapper.contains("ulimit -c 0"));
-        assert!(wrapper.contains("--no-new-privs"));
-        let caps = "-all,+dac_read_search,+sys_ptrace";
-        for set in ["--bounding-set", "--inh-caps", "--ambient-caps"] {
-            assert!(wrapper.contains(&format!("{set}={caps}")), "{set}");
-        }
-        assert!(
-            wrapper
-                .trim_end()
-                .ends_with("/usr/lib/silentwire/silentwire-helper")
+        assert!(wrapper.contains(&format!(
+            "[ -x /usr/lib/silentwire/silentwire-helper ] || exit {}",
+            silentwire_core::helper_protocol::EXIT_INSTALL_INCOMPLETE
+        )));
+        assert_eq!(
+            commands.last().copied(),
+            Some("exec /usr/lib/silentwire/silentwire-helper")
         );
         assert!(
             !wrapper.contains("$@") && !wrapper.contains("$1"),

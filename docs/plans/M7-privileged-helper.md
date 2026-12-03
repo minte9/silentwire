@@ -1,6 +1,8 @@
 # M7 — Show All Processes (On-Demand Privileged Helper): Implementation Plan
 
-**Status:** Implemented and accepted (2026-11-28, D61). Approved (2026-11-28, D58: action ID `org.silentwire.show-all-processes`; `auth_admin`; quick performance check)
+**Status:** Implemented and accepted (2026-11-28, D61). The `setpriv` privilege drop
+described below was replaced by a drop inside the helper in 0.6.3 (D95,
+`helper-privilege-drop-fix.md`). Approved (2026-11-28, D58: action ID `org.silentwire.show-all-processes`; `auth_admin`; quick performance check)
 **Requirements:** FR-004; NFR-003, NFR-004, NFR-006 re-verified with the helper
 active
 **Architecture:** ADR-0007 (accepted), amending ADR-0001 and ADR-0005

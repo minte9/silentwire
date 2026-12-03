@@ -61,6 +61,63 @@ pub const CAP_SYS_PTRACE: u64 = 1 << 19;
 /// The capabilities the helper is meant to have (ADR-0007 §3).
 pub const HELPER_CAPABILITIES: u64 = CAP_DAC_READ_SEARCH | CAP_SYS_PTRACE;
 
+/// The user and group ID the helper runs as: `nobody`/`nogroup`, numeric so no name
+/// lookup runs as root (ADR-0007 §3).
+pub const HELPER_ID: u32 = 65534;
+
+/// Exit code of the wrapper: the helper program is missing (the start chain is
+/// broken). Distinct from pkexec's 126 (dismissed) and 127 (not authorized).
+pub const EXIT_INSTALL_INCOMPLETE: i32 = 70;
+/// Exit code of the helper: a step of its privilege drop failed.
+pub const EXIT_DROP_FAILED: i32 = 71;
+/// Exit code of the helper: after the drop, its identity is not exactly the expected
+/// one ([`check_helper_status`]).
+pub const EXIT_SELF_CHECK_FAILED: i32 = 72;
+
+/// Checks the text of the helper's `/proc/<pid>/status` against the restricted
+/// identity of ADR-0007 §3: user and group IDs all [`HELPER_ID`], no supplementary
+/// groups, permitted, effective and bounding sets exactly [`HELPER_CAPABILITIES`],
+/// inheritable and ambient sets empty, and `no_new_privs`. Used by the helper on
+/// itself after its privilege drop and by the window on the started helper, so both
+/// apply the same rule. `Err` names the first field that does not match (fixed text
+/// and numbers only).
+pub fn check_helper_status(status: &str) -> Result<(), String> {
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .map(str::trim)
+            .ok_or_else(|| format!("{name} missing"))
+    };
+    for name in ["Uid:", "Gid:"] {
+        let ids: Vec<&str> = field(name)?.split_whitespace().collect();
+        let expected = HELPER_ID.to_string();
+        if ids.len() != 4 || ids.iter().any(|id| *id != expected) {
+            return Err(format!("{name} is not {HELPER_ID} four times"));
+        }
+    }
+    if !field("Groups:")?.is_empty() {
+        return Err("has supplementary groups".into());
+    }
+    for (name, expected) in [
+        ("CapInh:", 0),
+        ("CapPrm:", HELPER_CAPABILITIES),
+        ("CapEff:", HELPER_CAPABILITIES),
+        ("CapBnd:", HELPER_CAPABILITIES),
+        ("CapAmb:", 0),
+    ] {
+        let mask =
+            u64::from_str_radix(field(name)?, 16).map_err(|_| format!("{name} unreadable"))?;
+        if mask != expected {
+            return Err(format!("{name} {mask:#x}, expected {expected:#x}"));
+        }
+    }
+    if field("NoNewPrivs:")? != "1" {
+        return Err("no_new_privs not set".into());
+    }
+    Ok(())
+}
+
 /// A protocol violation. The message is fixed text, never received data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProtocolError(pub &'static str);
@@ -789,5 +846,51 @@ mod tests {
         decoder.push_line(b"SWH3 BEGIN 1 1 1 0 0 -").unwrap();
         assert!(decoder.push_line(b"SWH3 END 1 0").unwrap().is_some());
         assert!(decoder.push_line(b"SWH3 END 1 0").is_err());
+    }
+
+    const HELPER_STATUS: &str = "Name:\tsilentwire-help\nUid:\t65534\t65534\t65534\t65534\n\
+        Gid:\t65534\t65534\t65534\t65534\nGroups:\t\nCapInh:\t0000000000000000\n\
+        CapPrm:\t0000000000080004\nCapEff:\t0000000000080004\nCapBnd:\t0000000000080004\n\
+        CapAmb:\t0000000000000000\nNoNewPrivs:\t1\n";
+
+    #[test]
+    fn helper_status_must_match_the_restricted_identity_exactly() {
+        assert_eq!(check_helper_status(HELPER_STATUS), Ok(()));
+        for (from, to) in [
+            ("Uid:\t65534\t65534", "Uid:\t0\t65534"),
+            (
+                "Uid:\t65534\t65534\t65534\t65534",
+                "Uid:\t65534\t65534\t65534\t0",
+            ),
+            (
+                "Uid:\t65534\t65534\t65534\t65534",
+                "Uid:\t65534\t65534\t65534",
+            ),
+            (
+                "Uid:\t65534\t65534\t65534\t65534",
+                "Uid:\t1001\t1001\t1001\t1001",
+            ),
+            (
+                "Gid:\t65534\t65534\t65534\t65534",
+                "Gid:\t65534\t0\t65534\t65534",
+            ),
+            ("Groups:\t", "Groups:\t0"),
+            ("CapInh:\t0000000000000000", "CapInh:\t0000000000080004"),
+            ("CapPrm:\t0000000000080004", "CapPrm:\t0000000000080005"),
+            ("CapEff:\t0000000000080004", "CapEff:\t0000000000000000"),
+            ("CapEff:\t0000000000080004", "CapEff:\t0000000000280004"),
+            ("CapBnd:\t0000000000080004", "CapBnd:\t000001ffffffffff"),
+            // Capabilities 38 to 40, unknown to older libraries, must be gone too.
+            ("CapBnd:\t0000000000080004", "CapBnd:\t0000004000080004"),
+            ("CapAmb:\t0000000000000000", "CapAmb:\t0000000000080004"),
+            ("CapAmb:\t0000000000000000", "CapAmb:\tzz"),
+            ("NoNewPrivs:\t1", "NoNewPrivs:\t0"),
+            ("NoNewPrivs:\t1\n", ""),
+            ("Groups:\t\n", ""),
+        ] {
+            let status = HELPER_STATUS.replacen(from, to, 1);
+            assert_ne!(status, HELPER_STATUS, "test case does not apply: {from:?}");
+            assert!(check_helper_status(&status).is_err(), "{to:?}");
+        }
     }
 }

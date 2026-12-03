@@ -3,14 +3,16 @@
 //!
 //! The window starts exactly one external program, `/usr/bin/pkexec`, with one fixed
 //! argument, the installed wrapper. pkexec shows the administrator password dialog;
-//! the wrapper then runs the helper as `nobody` with two read capabilities. The
-//! window itself never gains privileges.
+//! the wrapper then runs the helper, which drops to `nobody` with two read
+//! capabilities (D95). The window itself never gains privileges.
 
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use silentwire_core::helper_protocol::HELPER_CAPABILITIES;
+use silentwire_core::helper_protocol::{
+    EXIT_DROP_FAILED, EXIT_INSTALL_INCOMPLETE, EXIT_SELF_CHECK_FAILED, check_helper_status,
+};
 use silentwire_core::{Collector, Snapshot, SystemProcesses};
 use silentwire_helper::client::{HelperError, HelperProcess};
 
@@ -25,7 +27,9 @@ pub const WRAPPER: &str = "/usr/lib/silentwire/silentwire-helper-start";
 /// window close wait at most this long (plus 0.5 s for the exit status).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// What the window shows about the helper. Messages contain no data from the helper.
+/// What the window shows about the helper. Messages contain no data from the helper
+/// except, after a failure, the first line of its error output, bounded and escaped
+/// ([`HelperProcess::error_line`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum HelperState {
     /// Not running; only the user's own processes are shown.
@@ -92,7 +96,7 @@ impl HelperSession {
                         self.process = Some(process);
                         self.state = HelperState::Starting;
                     }
-                    Err(err) => self.state = HelperState::Ended(start_failed(&err)),
+                    Err(err) => self.state = HelperState::Ended(start_failed(&err, None)),
                 }
             }
             HelperCommand::Stop => {
@@ -131,8 +135,9 @@ impl HelperSession {
             }
             Ok(None) => {}
             Err(err) => {
+                let details = process.error_line();
                 self.process = None;
-                self.state = HelperState::Ended(start_failed(&err));
+                self.state = HelperState::Ended(start_failed(&err, details));
             }
         }
     }
@@ -147,9 +152,13 @@ impl HelperSession {
         match process.request(REQUEST_TIMEOUT) {
             Ok(system) => Some(system),
             Err(err) => {
+                let details = process.error_line();
                 self.process = None;
-                self.state = HelperState::Ended(format!(
-                    "Showing all processes stopped: {err}. Showing your own processes only."
+                self.state = HelperState::Ended(with_details(
+                    format!(
+                        "Showing all processes stopped: {err}. Showing your own processes only."
+                    ),
+                    details,
                 ));
                 None
             }
@@ -157,23 +166,41 @@ impl HelperSession {
     }
 }
 
-fn start_failed(err: &HelperError) -> String {
-    match err {
+/// The message for a failed start. `details`: the first error line of the start
+/// chain, if any (already bounded and escaped); it names the cause when one exit
+/// code covers several (pkexec's 127).
+fn start_failed(err: &HelperError, details: Option<String>) -> String {
+    let message: String = match err {
+        // The user closed the dialog: nothing to explain.
         HelperError::Cancelled => {
-            "Administrator access was not granted; showing your own processes only.".into()
+            return "Administrator access was not granted; showing your own processes only.".into();
         }
-        HelperError::NotAuthorized => "Administrator access was not granted, or the helper \
-             could not be started; showing your own processes only."
+        HelperError::NotAuthorized => "Administrator access was not granted, or pkexec \
+             failed; showing your own processes only."
             .into(),
-        HelperError::Exited(Some(70)) => "Could not show all processes: the installed helper \
-             is incomplete (reinstall SilentWire). Showing your own processes only."
+        HelperError::Exited(Some(EXIT_INSTALL_INCOMPLETE)) => "Could not show all processes: \
+             the installed helper is incomplete (reinstall SilentWire). Showing your own \
+             processes only."
             .into(),
+        HelperError::Exited(Some(EXIT_DROP_FAILED | EXIT_SELF_CHECK_FAILED)) => {
+            "Could not show all processes: the helper could not drop its administrator \
+             rights safely and stopped. Showing your own processes only."
+                .into()
+        }
         HelperError::Spawn(std::io::ErrorKind::NotFound) => {
-            "Showing all processes is available only in the installed package.".into()
+            return "Showing all processes is available only in the installed package.".into();
         }
         other => {
             format!("Could not show all processes: {other}. Showing your own processes only.")
         }
+    };
+    with_details(message, details)
+}
+
+fn with_details(message: String, details: Option<String>) -> String {
+    match details {
+        Some(line) => format!("{message} Details: \"{line}\""),
+        None => message,
     }
 }
 
@@ -188,45 +215,12 @@ fn launch_installed() -> Result<HelperProcess, HelperError> {
     HelperProcess::spawn(command)
 }
 
-/// Reads the helper's identity from `/proc/<pid>/status` (world-readable).
+/// Reads the helper's identity from `/proc/<pid>/status` (world-readable) and applies
+/// the same rule the helper applies to itself after its privilege drop.
 fn verify_installed(pid: u32) -> Result<(), String> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status"))
         .map_err(|e| format!("status unreadable: {}", e.kind()))?;
-    check_status(&status)
-}
-
-/// The helper must run with no user ID 0 (real, effective, saved, file system),
-/// exactly the two expected effective capabilities, no other capability in any set,
-/// and `no_new_privs` (ADR-0007 §3).
-fn check_status(status: &str) -> Result<(), String> {
-    let field = |name: &str| {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix(name))
-            .map(str::trim)
-            .ok_or_else(|| format!("{name} missing"))
-    };
-    let uids: Vec<&str> = field("Uid:")?.split_whitespace().collect();
-    if uids.len() != 4
-        || uids
-            .iter()
-            .any(|uid| *uid == "0" || uid.parse::<u32>().is_err())
-    {
-        return Err("runs with user ID 0".into());
-    }
-    for set in ["CapInh:", "CapPrm:", "CapEff:", "CapBnd:", "CapAmb:"] {
-        let mask = u64::from_str_radix(field(set)?, 16).map_err(|_| format!("{set} unreadable"))?;
-        if mask & !HELPER_CAPABILITIES != 0 {
-            return Err(format!("unexpected capabilities in {set} {mask:#x}"));
-        }
-        if set == "CapEff:" && mask != HELPER_CAPABILITIES {
-            return Err(format!("missing read capabilities, CapEff {mask:#x}"));
-        }
-    }
-    if field("NoNewPrivs:")? != "1" {
-        return Err("no_new_privs not set".into());
-    }
-    Ok(())
+    check_helper_status(&status)
 }
 
 /// The application's snapshot source: the collector plus the helper session.
@@ -364,34 +358,6 @@ mod tests {
         assert_eq!(launches.load(Ordering::SeqCst), 1);
     }
 
-    const GOOD_STATUS: &str = "Name:\tsilentwire-help\nUid:\t65534\t65534\t65534\t65534\n\
-        CapInh:\t0000000000080004\nCapPrm:\t0000000000080004\nCapEff:\t0000000000080004\n\
-        CapBnd:\t0000000000080004\nCapAmb:\t0000000000080004\nNoNewPrivs:\t1\n";
-
-    #[test]
-    fn helper_identity_must_match_the_restricted_rights_exactly() {
-        assert_eq!(check_status(GOOD_STATUS), Ok(()));
-        for (from, to) in [
-            (
-                "Uid:\t65534\t65534\t65534\t65534",
-                "Uid:\t65534\t0\t65534\t65534",
-            ),
-            (
-                "Uid:\t65534\t65534\t65534\t65534",
-                "Uid:\t0\t65534\t65534\t65534",
-            ),
-            ("CapEff:\t0000000000080004", "CapEff:\t0000000000000000"),
-            ("CapEff:\t0000000000080004", "CapEff:\t0000000000280004"),
-            ("CapBnd:\t0000000000080004", "CapBnd:\t0000003fffffffff"),
-            ("CapPrm:\t0000000000080004", "CapPrm:\t0000000000080005"),
-            ("NoNewPrivs:\t1", "NoNewPrivs:\t0"),
-            ("NoNewPrivs:\t1\n", ""),
-        ] {
-            let status = GOOD_STATUS.replace(from, to);
-            assert!(check_status(&status).is_err(), "{to:?}");
-        }
-    }
-
     #[test]
     fn a_helper_failing_verification_is_stopped() {
         let mut session = HelperSession::new(
@@ -416,6 +382,69 @@ mod tests {
         assert_eq!(*session.state(), HelperState::Off);
         session.poll();
         assert_eq!(*session.state(), HelperState::Off);
+    }
+
+    #[test]
+    fn start_chain_failures_name_their_cause() {
+        let ended = |text: &'static str| {
+            let mut session = session(text);
+            session.command(HelperCommand::Start);
+            poll_until_settled(&mut session);
+            session.state().clone()
+        };
+        // The failure of D95: pkexec's code, explained by the error line.
+        assert_eq!(
+            ended("echo 'setpriv: libcap-ng is too old for \"all\" caps' >&2; exit 127"),
+            HelperState::Ended(
+                "Administrator access was not granted, or pkexec failed; showing your own \
+                 processes only. Details: \"setpriv: libcap-ng is too old for \"all\" caps\""
+                    .into()
+            )
+        );
+        assert_eq!(
+            ended("echo 'silentwire-helper: privilege drop failed at user ID: EPERM' >&2; exit 71"),
+            HelperState::Ended(
+                "Could not show all processes: the helper could not drop its administrator \
+                 rights safely and stopped. Showing your own processes only. Details: \
+                 \"silentwire-helper: privilege drop failed at user ID: EPERM\""
+                    .into()
+            )
+        );
+        let HelperState::Ended(message) = ended("exit 72") else {
+            panic!("expected ended")
+        };
+        assert!(message.contains("could not drop its administrator rights safely"));
+        assert!(!message.contains("Details"));
+        let HelperState::Ended(message) = ended("exit 70") else {
+            panic!("expected ended")
+        };
+        assert!(message.contains("reinstall SilentWire"));
+        // A dismissed dialog needs no details, even if pkexec printed some.
+        assert_eq!(
+            ended("echo 'Request dismissed' >&2; exit 126"),
+            HelperState::Ended(
+                "Administrator access was not granted; showing your own processes only.".into()
+            )
+        );
+    }
+
+    #[test]
+    fn a_helper_failing_mid_session_shows_its_error_line() {
+        let mut session = session(
+            "echo 'SWH3 READY 65534 0000000000080004'; read r; \
+             echo 'silentwire-helper: unexpected input, exiting' >&2; exit 2",
+        );
+        session.command(HelperCommand::Start);
+        poll_until_settled(&mut session);
+        assert_eq!(session.request(), None);
+        assert_eq!(
+            *session.state(),
+            HelperState::Ended(
+                "Showing all processes stopped: the helper exited (code 2). Showing your own \
+                 processes only. Details: \"silentwire-helper: unexpected input, exiting\""
+                    .into()
+            )
+        );
     }
 
     #[test]

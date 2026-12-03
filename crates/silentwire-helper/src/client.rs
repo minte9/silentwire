@@ -12,6 +12,10 @@
 //! waiting for the password (real user ID: the window's user), so stopping also
 //! kills it, which closes the password dialog; after the privilege change the kill
 //! fails harmlessly. The process is always reaped, on a background thread if needed.
+//!
+//! Standard error is a pipe: a separate thread keeps its first line (bounded) and
+//! discards the rest, so a failure in the start chain (pkexec, the wrapper, the
+//! helper's privilege drop) can be explained ([`HelperProcess::error_line`]).
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -23,6 +27,7 @@ use silentwire_core::SystemProcesses;
 use silentwire_core::helper_protocol::{
     FrameDecoder, HELPER_CAPABILITIES, MAX_LINE_BYTES, ProtocolError, REQUEST, Ready, parse_ready,
 };
+use silentwire_core::text::escape_text;
 
 /// Lines buffered between the reader thread and the client. The helper only writes
 /// in response to requests, so this bounds memory, not throughput.
@@ -31,11 +36,14 @@ const LINE_QUEUE: usize = 256;
 /// How long to wait for the exit status after the helper's output closed.
 const EXIT_WAIT: Duration = Duration::from_millis(500);
 
+/// Longest error line kept from the helper's standard error, in bytes.
+pub const MAX_ERROR_LINE: usize = 200;
+
 /// `pkexec`: the user dismissed the authentication dialog.
 const PKEXEC_DISMISSED: i32 = 126;
-/// `pkexec`: not authorized or authentication failed; also used by other programs in
-/// the start chain (no authentication agent, `setpriv` privilege errors), so it is
-/// ambiguous.
+/// `pkexec`: not authorized, authentication failed, or another pkexec error (for
+/// example no authentication agent); the error line tells them apart. The wrapper
+/// and the helper use their own codes (70 to 72).
 const PKEXEC_NOT_AUTHORIZED: i32 = 127;
 
 /// Why the helper is not (or no longer) available. Messages contain no data received
@@ -46,8 +54,8 @@ pub enum HelperError {
     Spawn(io::ErrorKind),
     /// The authentication dialog was dismissed.
     Cancelled,
-    /// Authentication failed, the user is not allowed, or the start chain failed
-    /// with the same exit code (pkexec reuses it for several errors).
+    /// Authentication failed, the user is not allowed, or another pkexec error
+    /// (pkexec reuses this exit code for several errors).
     NotAuthorized,
     /// The helper exited (exit code, if any).
     Exited(Option<i32>),
@@ -98,30 +106,43 @@ pub struct HelperProcess {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     lines: Receiver<Line>,
+    /// The first line of standard error, sent once (or nothing if there is none).
+    error_lines: Receiver<Vec<u8>>,
+    error_line: Option<Option<String>>,
     ready: Option<Ready>,
     sequence: u64,
 }
 
 impl HelperProcess {
-    /// Starts `command` with piped standard input and output, and standard error
-    /// connected to `/dev/null`. Standard error is deliberately not inherited: a window
-    /// started from the desktop menu has its output connected to the system log
-    /// socket, which the privileged helper must not hold. Exit codes carry what the
-    /// window needs to know.
+    /// Starts `command` with piped standard input, output and error. Standard error
+    /// is deliberately not inherited: a window started from the desktop menu has its
+    /// output connected to the system log socket, which the privileged helper must
+    /// not hold. It is a pipe read by a separate thread instead (see the module
+    /// documentation).
     pub fn spawn(mut command: Command) -> Result<HelperProcess, HelperError> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| HelperError::Spawn(e.kind()))?;
-        let (stdin, stdout) = match (child.stdin.take(), child.stdout.take()) {
-            (Some(stdin), Some(stdout)) => (stdin, stdout),
-            _ => {
-                reap(child);
-                return Err(HelperError::Spawn(io::ErrorKind::BrokenPipe));
-            }
-        };
+        let (stdin, stdout, stderr) =
+            match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+                (Some(stdin), Some(stdout), Some(stderr)) => (stdin, stdout, stderr),
+                _ => {
+                    reap(child);
+                    return Err(HelperError::Spawn(io::ErrorKind::BrokenPipe));
+                }
+            };
+        let (error_tx, error_lines) = mpsc::sync_channel(1);
+        let error_reader = std::thread::Builder::new()
+            .name("silentwire-helper-errors".into())
+            .spawn(move || read_error_line(stderr, &error_tx));
+        if let Err(err) = error_reader {
+            drop(stdin);
+            reap(child);
+            return Err(HelperError::Spawn(err.kind()));
+        }
         let (tx, lines) = mpsc::sync_channel(LINE_QUEUE);
         let reader = std::thread::Builder::new()
             .name("silentwire-helper-reader".into())
@@ -135,6 +156,8 @@ impl HelperProcess {
             child: Some(child),
             stdin: Some(stdin),
             lines,
+            error_lines,
+            error_line: None,
             ready: None,
             sequence: 0,
         })
@@ -165,7 +188,24 @@ impl HelperProcess {
         }
     }
 
-    /// Process ID of the helper. pkexec, the wrapper and `setpriv` replace themselves
+    /// The first line the start chain or the helper wrote to standard error, at most
+    /// [`MAX_ERROR_LINE`] bytes, with control and invisible characters escaped; `None`
+    /// if there was none. Waits at most 0.5 s for it (call it only after a failure).
+    pub fn error_line(&mut self) -> Option<String> {
+        if let Some(line) = &self.error_line {
+            return line.clone();
+        }
+        let line = self
+            .error_lines
+            .recv_timeout(EXIT_WAIT)
+            .ok()
+            .map(|bytes| escape_text(String::from_utf8_lossy(&bytes).trim()))
+            .filter(|text| !text.is_empty());
+        self.error_line = Some(line.clone());
+        line
+    }
+
+    /// Process ID of the helper. pkexec and the wrapper replace themselves
     /// with the next program, so after the start message this is the helper itself;
     /// it cannot be reused while this handle exists (the process is not yet reaped).
     pub fn pid(&self) -> Option<u32> {
@@ -262,6 +302,28 @@ fn wait_briefly(child: &mut Child) -> Option<ExitStatus> {
             Ok(None) | Err(_) => return None,
         }
     }
+}
+
+/// Error thread: sends the first line of standard error (without newline, at most
+/// [`MAX_ERROR_LINE`] bytes), then reads and discards the rest so the writer never
+/// blocks on a full pipe. Sends nothing if the output is empty.
+fn read_error_line(output: impl Read, tx: &mpsc::SyncSender<Vec<u8>>) {
+    let mut reader = BufReader::new(output);
+    let mut line = Vec::new();
+    let limit = MAX_ERROR_LINE as u64;
+    if (&mut reader)
+        .take(limit)
+        .read_until(b'\n', &mut line)
+        .is_ok()
+        && !line.is_empty()
+    {
+        if line.last() == Some(&b'\n') {
+            line.pop();
+        }
+        // The receiver may be gone (helper session ended): nothing to do then.
+        let _ = tx.try_send(line);
+    }
+    let _ = io::copy(&mut reader, &mut io::sink());
 }
 
 /// Reader thread: forwards lines (without newline) until end of output, a read
@@ -454,10 +516,53 @@ mod tests {
 
     #[test]
     fn the_helper_inherits_no_error_output() {
-        // The script announces itself only if its standard error is /dev/null.
+        // The script announces itself only if its standard error is a pipe (not the
+        // window's own standard error, which may be the system log socket).
         let mut helper = fake(&format!(
-            "[ \"$(readlink /proc/$$/fd/2)\" = /dev/null ] || exit 9; {READY}; sleep 5"
+            "case \"$(readlink /proc/$$/fd/2)\" in pipe:*) ;; *) exit 9;; esac; {READY}; sleep 5"
         ));
+        assert!(matches!(wait_ready(&mut helper), Ok(Some(_))));
+    }
+
+    #[test]
+    fn the_first_error_line_explains_a_failed_start() {
+        let mut helper = fake(
+            "echo 'setpriv: libcap-ng is too old for \"all\" caps' >&2; echo second >&2; exit 127",
+        );
+        assert_eq!(wait_ready(&mut helper), Err(HelperError::NotAuthorized));
+        assert_eq!(
+            helper.error_line().as_deref(),
+            Some("setpriv: libcap-ng is too old for \"all\" caps")
+        );
+        // Asking again gives the same answer without waiting.
+        assert!(helper.error_line().is_some());
+    }
+
+    #[test]
+    fn error_lines_are_bounded_and_escaped() {
+        let mut long = fake(&format!(
+            "head -c {} /dev/zero | tr '\\0' 'x' >&2; exit 71",
+            MAX_ERROR_LINE + 50
+        ));
+        assert_eq!(wait_ready(&mut long), Err(HelperError::Exited(Some(71))));
+        assert_eq!(long.error_line(), Some("x".repeat(MAX_ERROR_LINE)));
+
+        let mut control = fake("printf 'bad\\033[31m red\\n' >&2; exit 71");
+        assert_eq!(wait_ready(&mut control), Err(HelperError::Exited(Some(71))));
+        let line = control.error_line().unwrap();
+        assert!(!line.contains('\u{1b}'), "{line:?}");
+        assert!(line.starts_with("bad"));
+
+        let mut silent = fake("exit 72");
+        assert_eq!(wait_ready(&mut silent), Err(HelperError::Exited(Some(72))));
+        assert_eq!(silent.error_line(), None);
+    }
+
+    #[test]
+    fn much_error_output_does_not_block_the_helper() {
+        // 1 MiB to standard error is far more than a pipe holds; the helper must still
+        // get to its start message.
+        let mut helper = fake(&format!("head -c 1048576 /dev/zero >&2; {READY}; sleep 5"));
         assert!(matches!(wait_ready(&mut helper), Ok(Some(_))));
     }
 }

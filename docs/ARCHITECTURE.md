@@ -276,14 +276,22 @@ reused across snapshots so the username cache persists.
   answers each `S` request on standard input with one system-wide scan
   (`silentwire_core::system_processes`: the same socket tables and process scanner as
   the collector) and exits on end of input, on any other input or when its output
-  closes. No arguments, no network, no files written, no external commands, no
-  third-party crates. It refuses to work with user ID 0.
+  closes. No arguments, no network, no files written, no external commands; its only
+  third-party crate is `rustix`, for the privilege drop's system calls (D95). It
+  refuses to work with user ID 0.
 - **Start:** on the user's click, the collector thread runs `/usr/bin/pkexec
   /usr/lib/silentwire/silentwire-helper-start` (one of two external programs the window
   executes; the other is `notify-send`, §2.6). polkit asks for an administrator password every time (`auth_admin`,
-  action `org.silentwire.show-all-processes`). The wrapper runs `setpriv` to become
-  `nobody` with only `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE`, an otherwise empty
-  bounding set, no supplementary groups and `no_new_privs`, then the helper.
+  action `org.silentwire.show-all-processes`). The wrapper disables core dumps and
+  runs the helper, which (as root, before reading any input) drops to `nobody` with
+  only `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE` in the permitted, effective and
+  bounding sets (the bounding set is cleared up to the running kernel's
+  `cap_last_cap`), empty inheritable and ambient sets, no supplementary groups and
+  `no_new_privs`, then checks its own `/proc/self/status` against the same rule the
+  window applies (`check_helper_status`) and exits with 71 or 72 if anything differs
+  (D95; `setpriv` was used until 0.6.2 and failed on kernels with more capabilities
+  than its `libcap-ng` knows). The helper's first error line is shown, bounded and
+  escaped, when the start fails.
 - **Protocol** (`silentwire_core::helper_protocol`, version `SWH3` since M9, D69;
   `SWH2` in M8, D66): text lines; names, paths and failure texts hex-encoded; each
   process entry carries its executable file's identity (device and inode, or unknown)
@@ -388,7 +396,7 @@ reused across snapshots so the username cache persists.
   Mesa's NSS user lookup (D40), and execs the binary with the user's privileges.
 - No maintainer scripts, services, capabilities or `setuid`. Dependencies are the
   libraries the application loads at run time (`dlopen`), declared explicitly, plus
-  `policykit-1` (pkexec) and `util-linux` (setpriv) for the helper, and
+  `pkexec | policykit-1` for the helper (`util-linux` until 0.6.2, D95), and
   `libnotify-bin` (notify-send, FR-007).
 - Helper files (M7, ADR-0007): `/usr/lib/silentwire/silentwire-helper` (0755, not
   setuid), `/usr/lib/silentwire/silentwire-helper-start` (wrapper, 0755) and

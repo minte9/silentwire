@@ -31,6 +31,8 @@ Options considered:
    `silentwire-helper`, no GUI dependency, `forbid(unsafe_code)`). It reuses the
    core's process scanner (`/proc/<pid>/fd`, `comm`, `exe`, PID-reuse guard) and does
    nothing else: no network, no files written, no external commands, no arguments.
+   *Amended (D95):* `rustix` is allowed as the helper's only third-party crate, for
+   the system calls of the privilege drop (§3); `forbid(unsafe_code)` stays.
 2. **Started only on explicit user request** from the window ("Show all processes…"),
    via `pkexec`, which shows the system's administrator password prompt. If the
    password is not given, nothing changes.
@@ -46,6 +48,18 @@ Options considered:
    ptrace checks for every process, including root daemons, so code running in the
    helper could write into their memory and run as root; `CAP_DAC_READ_SEARCH`
    allows reading any file. `no_new_privs` and the bounding set do not prevent this.
+   **Amended 2026-12-03 (D95): the helper drops its own privileges instead of
+   `setpriv`.** `setpriv` 2.34 (Ubuntu 20.04) refuses `-all` when the kernel has more
+   capabilities than its `libcap-ng` 0.7.9 knows (HWE kernel 5.15: 41), so the helper
+   never started there. Now pkexec runs the wrapper, which runs the helper as root;
+   before reading any input the helper clears the bounding set up to the running
+   kernel's `cap_last_cap` (except the two capabilities), switches to 65534 with
+   keep-capabilities, sets permitted and effective to the two capabilities and
+   inheritable and ambient to empty (no `exec` follows, so they are not needed), sets
+   `no_new_privs`, and verifies all of it from `/proc/self/status` with the same rule
+   the window uses; any failure exits (71 drop, 72 check) before any output. The
+   result is the identity above, with stricter inheritable and ambient sets. Root
+   runs only process start-up and these calls; pkexec clears the environment.
    The original text ("cannot write root-owned files or gain further rights") was
    wrong. The protection is therefore the helper's minimal attack surface: safe Rust
    (`forbid(unsafe_code)`), no third-party code, no input besides a one-byte request,
