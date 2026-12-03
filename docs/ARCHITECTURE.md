@@ -43,7 +43,7 @@ The repository is a Cargo workspace:
 | Crate | Type | Responsibility |
 |---|---|---|
 | `silentwire-core` | library | Domain model, socket collection, owner and process resolution, escaping of untrusted text (`text`), filtering (`filter`), detection (`detect`), known-process descriptions (`known`), baseline and first-seen rules (`baseline`, pure). No GUI dependency, no third-party dependency. Holds most logic and tests. |
-| `silentwire-helper` | library + binary | The privileged helper program (FR-004, ADR-0007) and the window's client for it (`client`). No third-party dependencies. |
+| `silentwire-helper` | library + binary | The privileged helper program (FR-004, ADR-0007), its privilege drop (`privileges`) and the window's client for it (`client`). Third-party code: only `rustix` and its dependencies `bitflags` and `linux-raw-sys`, for the privilege drop's system calls (D95). |
 | `silentwire-history` | library | The history file (FR-006, ADR-0008): opening and checking it, schema, event log, baseline storage, retention, clear. The only crate using SQLite (`rusqlite`, bundled). Used only by the desktop application. |
 | `silentwire` | binary | egui desktop application: collector thread, display conversion, rendering, helper session. The only crate with GUI dependencies. |
 | `silentwire-probe` | binary (development tool) | Prints the collected snapshot as text for validating FR-001 against `ss`, and measures snapshot duration (`--bench`). Not packaged. |
@@ -277,8 +277,9 @@ reused across snapshots so the username cache persists.
   (`silentwire_core::system_processes`: the same socket tables and process scanner as
   the collector) and exits on end of input, on any other input or when its output
   closes. No arguments, no network, no files written, no external commands; its only
-  third-party crate is `rustix`, for the privilege drop's system calls (D95). It
-  refuses to work with user ID 0.
+  third-party code is `rustix` and its dependencies `bitflags` and `linux-raw-sys`, for the privilege drop's system calls
+  (D95; `forbid(unsafe_code)` covers SilentWire's own crates, `rustix` and
+  `linux-raw-sys` contain `unsafe` system call code). It refuses to work with user ID 0.
 - **Start:** on the user's click, the collector thread runs `/usr/bin/pkexec
   /usr/lib/silentwire/silentwire-helper-start` (one of two external programs the window
   executes; the other is `notify-send`, §2.6). polkit asks for an administrator password every time (`auth_admin`,
@@ -286,8 +287,8 @@ reused across snapshots so the username cache persists.
   runs the helper, which (as root, before reading any input) drops to `nobody` with
   only `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE` in the permitted, effective and
   bounding sets (the bounding set is cleared up to the running kernel's
-  `cap_last_cap`), empty inheritable and ambient sets, no supplementary groups and
-  `no_new_privs`, then checks its own `/proc/self/status` against the same rule the
+  `cap_last_cap`), empty inheritable and ambient sets, no supplementary groups,
+  `no_new_privs` and not dumpable, then checks its own `/proc/self/status` against the same rule the
   window applies (`check_helper_status`) and exits with 71 or 72 if anything differs
   (D95; `setpriv` was used until 0.6.2 and failed on kernels with more capabilities
   than its `libcap-ng` knows). The helper's first error line is shown, bounded and
@@ -302,17 +303,23 @@ reused across snapshots so the username cache persists.
   instead of sending a response the window would reject. 3 s timeout per request
   (below the 6 s stall warning), so Stop and window close wait at most about 3.5 s.
 - **Identity check:** after the start message, the window reads
-  `/proc/<helper pid>/status` itself and stops the helper unless no user ID is 0,
-  `CapEff` is exactly the two capabilities, no capability set holds anything else,
-  and `NoNewPrivs` is 1. The wrapper uses numeric IDs (65534) and disables core
-  dumps; it exits with code 70 if its programs are missing.
+  `/proc/<helper pid>/status` itself and stops the helper unless it passes
+  `check_helper_status` (`silentwire_core::helper_protocol`): user and group IDs all
+  65534, no supplementary groups, `CapPrm`, `CapEff` and `CapBnd` exactly the two
+  capabilities, `CapInh` and `CapAmb` empty, `NoNewPrivs` 1. The helper applies the
+  same rule to itself after its drop (D95): this catches a faulty drop twice, but
+  an error in the rule itself would pass both. The wrapper disables core dumps and
+  exits with code 70 if the helper is missing.
 - **Client** (`silentwire_helper::client`, used by the window's `helper.rs`): a reader
   thread with bounded lines; non-blocking start polling, so the password dialog never
-  blocks collection. The helper's standard error is `/dev/null`, so it inherits no
-  descriptor of the window (a menu-started window's output is the system log
-  socket). pkexec exit code 126 means "cancelled"; 127 is ambiguous
-  (not authorized, no authentication agent, or a failed privilege change) and is
-  reported as such. Stopping closes the helper's input (the window cannot signal a
+  blocks collection. The helper's standard error is a pipe, not the window's own
+  (a menu-started window's output is the system log socket): a separate thread keeps
+  its first line (at most 200 bytes read, escaped, at most 300 characters) and
+  discards the rest, and that line is shown with a failed start (D95), not with a
+  failure later in the session. Exit codes: 126 pkexec "cancelled" and 127 pkexec
+  "not authorized" or another pkexec error (`sh` also uses both when `exec` fails,
+  so the error line tells them apart); 70 wrapper (helper missing); 71 the helper's
+  privilege drop failed; 72 its self-check failed. Stopping closes the helper's input (the window cannot signal a
   process of another user); before the start message it also kills pkexec, which
   closes a pending password dialog. The process is always reaped.
 - **Merge:** `Collector::snapshot_with` adds the helper's processes to each socket
@@ -360,7 +367,8 @@ reused across snapshots so the username cache persists.
   after administrator authentication and only while the user wants it (ADR-0007).
   `CAP_SYS_PTRACE` also allows writing into other processes, so a compromised
   helper would be root-equivalent; the protection is the helper's minimal attack
-  surface (safe Rust, no third-party code, input limited to a one-byte request,
+  surface (safe Rust; third-party code only `rustix` and its dependencies `bitflags` and `linux-raw-sys` for the
+  privilege drop, D95; input limited to a one-byte request,
   `/proc` data parsed with bounds), not its capabilities.
 - No network access of any kind: no telemetry, updates, DNS lookups or external data
   (PRODUCT.md §7, `docs/DECISIONS.md` D8). `deny.toml` bans network-client crates and

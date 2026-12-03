@@ -12,7 +12,7 @@ Detailed milestone plans live in `docs/plans/`.
 | M4 — Filtering | Connection filters | FR-002 | FR-002 approved (D44); plan approved (D45) | Done (accepted 2026-11-27, NFR re-measurement skipped, D46) |
 | M5 — Detection | Rule engine with explanations | FR-003 | FR-003 approved (D48); plan approved (D49) | Done (accepted 2026-11-27) |
 | M6 — Packaging | `.deb` package; dependency coverage check (D53), installation on the reference machine | PRODUCT §8, ADR-0005, D38, D40 | plan approved (D53) | Done (accepted 2026-11-28) |
-| M7 — Show all processes | On-demand privileged helper (pkexec, setpriv), merge into snapshots | FR-004 | plan approved (D58) | Done (accepted 2026-11-28) |
+| M7 — Show all processes | On-demand privileged helper (pkexec, setpriv; drop moved into the helper in 0.6.3, D95), merge into snapshots | FR-004 | plan approved (D58) | Done (accepted 2026-11-28) |
 | M8 — Known processes | Built-in descriptions of common processes in the Process hover text, verified by executable file identity | FR-005 | FR-005 and plan approved (D63) | Done (accepted 2026-11-28) |
 | M9 — Sharper detection rules | Remote-shell signature (network on standard streams), shells/relay tools with connections, hidden home directories, known name at unexpected path | FR-003 (DET-006 to DET-009) | FR-003 amendment and plan approved (D69) | Done (accepted 2026-11-29) |
 | M10 — Local history | SQLite history of findings, baseline of network activity, first-seen rules DET-010/DET-011, History view | FR-006 | FR-006, ADR-0008, plan and crates approved (D73); bundled SQLite (D74); 10-minute learning (D75) | Done (accepted 2026-11-29) |

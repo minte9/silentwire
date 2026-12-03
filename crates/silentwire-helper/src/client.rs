@@ -36,8 +36,14 @@ const LINE_QUEUE: usize = 256;
 /// How long to wait for the exit status after the helper's output closed.
 const EXIT_WAIT: Duration = Duration::from_millis(500);
 
-/// Longest error line kept from the helper's standard error, in bytes.
+/// Most bytes read for the error line from the helper's standard error.
 pub const MAX_ERROR_LINE: usize = 200;
+/// Most characters of the error line after escaping (escaping lengthens control
+/// characters); a longer line is cut and ends with `…`.
+pub const MAX_ESCAPED_ERROR_LINE: usize = 300;
+/// How long [`HelperProcess::error_line`] waits for the line after the process
+/// exited (the error thread may not have read it yet).
+const ERROR_LINE_WAIT: Duration = Duration::from_millis(500);
 
 /// `pkexec`: the user dismissed the authentication dialog.
 const PKEXEC_DISMISSED: i32 = 126;
@@ -188,20 +194,28 @@ impl HelperProcess {
         }
     }
 
-    /// The first line the start chain or the helper wrote to standard error, at most
-    /// [`MAX_ERROR_LINE`] bytes, with control and invisible characters escaped; `None`
-    /// if there was none. Waits at most 0.5 s for it (call it only after a failure).
-    pub fn error_line(&mut self) -> Option<String> {
+    /// The first line the start chain or the helper wrote to standard error: at most
+    /// [`MAX_ERROR_LINE`] bytes read, control and invisible characters escaped, cut to
+    /// [`MAX_ESCAPED_ERROR_LINE`] characters; `None` if there was none (yet).
+    ///
+    /// `exited`: the process has exited, so the line is complete or will be shortly;
+    /// waits at most 0.5 s for it. Otherwise it does not wait (a running
+    /// helper keeps standard error open). Call it only after a failure.
+    pub fn error_line(&mut self, exited: bool) -> Option<String> {
         if let Some(line) = &self.error_line {
             return line.clone();
         }
-        let line = self
-            .error_lines
-            .recv_timeout(EXIT_WAIT)
-            .ok()
-            .map(|bytes| escape_text(String::from_utf8_lossy(&bytes).trim()))
+        let received = if exited {
+            self.error_lines.recv_timeout(ERROR_LINE_WAIT).ok()
+        } else {
+            self.error_lines.try_recv().ok()
+        };
+        let line = received
+            .map(|bytes| shorten(escape_text(String::from_utf8_lossy(&bytes).trim())))
             .filter(|text| !text.is_empty());
-        self.error_line = Some(line.clone());
+        if line.is_some() || exited {
+            self.error_line = Some(line.clone());
+        }
         line
     }
 
@@ -302,6 +316,16 @@ fn wait_briefly(child: &mut Child) -> Option<ExitStatus> {
             Ok(None) | Err(_) => return None,
         }
     }
+}
+
+/// Cuts an escaped error line to [`MAX_ESCAPED_ERROR_LINE`] characters.
+fn shorten(text: String) -> String {
+    if text.chars().count() <= MAX_ESCAPED_ERROR_LINE {
+        return text;
+    }
+    let mut cut: String = text.chars().take(MAX_ESCAPED_ERROR_LINE - 1).collect();
+    cut.push('…');
+    cut
 }
 
 /// Error thread: sends the first line of standard error (without newline, at most
@@ -530,12 +554,13 @@ mod tests {
             "echo 'setpriv: libcap-ng is too old for \"all\" caps' >&2; echo second >&2; exit 127",
         );
         assert_eq!(wait_ready(&mut helper), Err(HelperError::NotAuthorized));
+        let first = helper.error_line(true);
         assert_eq!(
-            helper.error_line().as_deref(),
+            first.as_deref(),
             Some("setpriv: libcap-ng is too old for \"all\" caps")
         );
-        // Asking again gives the same answer without waiting.
-        assert!(helper.error_line().is_some());
+        // Asking again gives the same answer (cached, no second line).
+        assert_eq!(helper.error_line(true), first);
     }
 
     #[test]
@@ -545,17 +570,36 @@ mod tests {
             MAX_ERROR_LINE + 50
         ));
         assert_eq!(wait_ready(&mut long), Err(HelperError::Exited(Some(71))));
-        assert_eq!(long.error_line(), Some("x".repeat(MAX_ERROR_LINE)));
+        assert_eq!(long.error_line(true), Some("x".repeat(MAX_ERROR_LINE)));
 
         let mut control = fake("printf 'bad\\033[31m red\\n' >&2; exit 71");
         assert_eq!(wait_ready(&mut control), Err(HelperError::Exited(Some(71))));
-        let line = control.error_line().unwrap();
+        let line = control.error_line(true).unwrap();
         assert!(!line.contains('\u{1b}'), "{line:?}");
         assert!(line.starts_with("bad"));
 
         let mut silent = fake("exit 72");
         assert_eq!(wait_ready(&mut silent), Err(HelperError::Exited(Some(72))));
-        assert_eq!(silent.error_line(), None);
+        assert_eq!(silent.error_line(true), None);
+
+        // Only control characters: escaping lengthens them, the result is cut.
+        let mut escaped = fake(&format!(
+            "head -c {} /dev/zero | tr '\\0' '\\001' >&2; exit 71",
+            MAX_ERROR_LINE
+        ));
+        assert_eq!(wait_ready(&mut escaped), Err(HelperError::Exited(Some(71))));
+        let line = escaped.error_line(true).unwrap();
+        assert_eq!(line.chars().count(), MAX_ESCAPED_ERROR_LINE);
+        assert!(line.ends_with('…'));
+    }
+
+    #[test]
+    fn a_running_helper_is_not_waited_for() {
+        let mut helper = fake(&format!("{READY}; sleep 5"));
+        assert!(matches!(wait_ready(&mut helper), Ok(Some(_))));
+        let started = Instant::now();
+        assert_eq!(helper.error_line(false), None);
+        assert!(started.elapsed() < Duration::from_millis(100));
     }
 
     #[test]

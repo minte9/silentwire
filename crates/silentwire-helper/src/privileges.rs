@@ -3,8 +3,9 @@
 //! pkexec starts the helper as root. Before it reads any input, [`drop_privileges`]
 //! turns it into user and group `nobody` (65534) with no supplementary groups, with
 //! exactly `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE` in the permitted, effective and
-//! bounding sets, empty inheritable and ambient sets, and `no_new_privs`. The caller
-//! then verifies the result with `check_helper_status`.
+//! bounding sets, empty inheritable and ambient sets, `no_new_privs`, and not
+//! dumpable (no core dumps, whatever `fs.suid_dumpable` says). [`drop_and_verify`]
+//! then checks the result with `check_helper_status`.
 //!
 //! The bounding set is cleared up to the running kernel's `cap_last_cap`, not up to a
 //! compiled-in list, so capabilities added by newer kernels are removed too. (The
@@ -16,12 +17,16 @@
 
 use std::fmt;
 
+use rustix::process::{DumpableBehavior, dumpable_behavior, set_dumpable_behavior};
 use rustix::thread::{
     CapabilitySet, CapabilitySets, Gid, Uid, clear_ambient_capability_set,
     remove_capability_from_bounding_set, set_capabilities, set_keep_capabilities, set_no_new_privs,
     set_thread_groups, set_thread_res_gid, set_thread_res_uid,
 };
-use silentwire_core::helper_protocol::{HELPER_CAPABILITIES, HELPER_ID};
+use silentwire_core::helper_protocol::{
+    EXIT_DROP_FAILED, EXIT_SELF_CHECK_FAILED, HELPER_CAPABILITIES, HELPER_ID, Ready,
+    check_helper_status, ready_from_status,
+};
 
 /// The kernel's highest capability number.
 const CAP_LAST_CAP: &str = "/proc/sys/kernel/cap_last_cap";
@@ -130,7 +135,44 @@ pub fn drop_privileges() -> Result<(), DropError> {
     step("ambient set", clear_ambient_capability_set())?;
     step("keep capabilities off", set_keep_capabilities(false))?;
     step("no_new_privs", set_no_new_privs(true))?;
+    // The user switch reset this to `fs.suid_dumpable`; core dumps must not write
+    // other users' process data to disk, also through a pipe core handler that
+    // ignores the wrapper's `ulimit -c 0`.
+    step(
+        "not dumpable",
+        set_dumpable_behavior(DumpableBehavior::NotDumpable),
+    )?;
     Ok(())
+}
+
+/// `true` if the process is not dumpable (not visible in `/proc/self/status`).
+pub fn not_dumpable() -> bool {
+    matches!(dumpable_behavior(), Ok(DumpableBehavior::NotDumpable))
+}
+
+/// The helper's start as root: runs `drop`, then checks `read_status()` (the text of
+/// `/proc/self/status`) with `check_helper_status` and `not_dumpable()`. Returns the
+/// identity to announce, or the exit code ([`EXIT_DROP_FAILED`],
+/// [`EXIT_SELF_CHECK_FAILED`]) and the error line for standard error. Parameters
+/// allow testing without root.
+pub fn drop_and_verify(
+    drop: impl FnOnce() -> Result<(), DropError>,
+    read_status: impl Fn() -> Option<String>,
+    not_dumpable: impl FnOnce() -> bool,
+) -> Result<Ready, (i32, String)> {
+    drop().map_err(|err| (EXIT_DROP_FAILED, err.to_string()))?;
+    let self_check = |problem: &str| {
+        (
+            EXIT_SELF_CHECK_FAILED,
+            format!("self-check after the privilege drop failed: {problem}"),
+        )
+    };
+    let status = read_status().ok_or_else(|| self_check("status unreadable"))?;
+    check_helper_status(&status).map_err(|problem| self_check(&problem))?;
+    if !not_dumpable() {
+        return Err(self_check("still dumpable"));
+    }
+    ready_from_status(&status).ok_or_else(|| self_check("status unreadable"))
 }
 
 #[cfg(test)]
@@ -183,9 +225,70 @@ mod tests {
 
     #[test]
     fn a_multi_threaded_process_is_refused_before_any_change() {
-        // The test harness runs each test on its own thread, so this process has
-        // more than one: the drop must stop at its first step, before any system
-        // call, also if the tests run as root.
-        assert_eq!(drop_privileges().map_err(|e| e.step), Err("thread check"));
+        // A second thread kept alive during the call guarantees more than one
+        // thread whatever the test harness does: the drop must stop at its first
+        // step, before any system call, also if the tests run as root.
+        let (stop, wait) = std::sync::mpsc::channel::<()>();
+        let (started, ready) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || {
+            let _ = started.send(());
+            let _ = wait.recv();
+        });
+        ready.recv().unwrap();
+        let result = drop_privileges().map_err(|e| e.step);
+        drop(stop);
+        other.join().unwrap();
+        assert_eq!(result, Err("thread check"));
+    }
+
+    const GOOD: &str = "Uid:\t65534\t65534\t65534\t65534\nGid:\t65534\t65534\t65534\t65534\n\
+        Groups:\t\nCapInh:\t0000000000000000\nCapPrm:\t0000000000080004\n\
+        CapEff:\t0000000000080004\nCapBnd:\t0000000000080004\nCapAmb:\t0000000000000000\n\
+        NoNewPrivs:\t1\n";
+
+    #[test]
+    fn the_root_start_announces_only_a_verified_identity() {
+        assert_eq!(
+            drop_and_verify(|| Ok(()), || Some(GOOD.into()), || true),
+            Ok(Ready {
+                uid: HELPER_ID,
+                capabilities: HELPER_CAPABILITIES
+            })
+        );
+        // A failed step: exit 71 naming the step; nothing is checked afterwards.
+        let failed = drop_and_verify(
+            || Err(fail("user ID", "EPERM")),
+            || panic!("status must not be read after a failed drop"),
+            || true,
+        );
+        assert_eq!(
+            failed,
+            Err((
+                EXIT_DROP_FAILED,
+                "privilege drop failed at user ID: EPERM".into()
+            ))
+        );
+        // A drop that "succeeded" but left the wrong identity: exit 72.
+        let root_left = GOOD.replace("Uid:\t65534", "Uid:\t0");
+        let (code, message) =
+            drop_and_verify(|| Ok(()), || Some(root_left.clone()), || true).unwrap_err();
+        assert_eq!(code, EXIT_SELF_CHECK_FAILED);
+        assert!(message.starts_with("self-check after the privilege drop failed: Uid:"));
+        let extra_cap = GOOD.replace("CapBnd:\t0000000000080004", "CapBnd:\t0000010000080004");
+        assert_eq!(
+            drop_and_verify(|| Ok(()), || Some(extra_cap.clone()), || true).map_err(|e| e.0),
+            Err(EXIT_SELF_CHECK_FAILED)
+        );
+        assert_eq!(
+            drop_and_verify(|| Ok(()), || None, || true).map_err(|e| e.0),
+            Err(EXIT_SELF_CHECK_FAILED)
+        );
+        assert_eq!(
+            drop_and_verify(|| Ok(()), || Some(GOOD.into()), || false),
+            Err((
+                EXIT_SELF_CHECK_FAILED,
+                "self-check after the privilege drop failed: still dumpable".into()
+            ))
+        );
     }
 }

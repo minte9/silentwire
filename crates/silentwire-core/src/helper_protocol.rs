@@ -65,6 +65,8 @@ pub const HELPER_CAPABILITIES: u64 = CAP_DAC_READ_SEARCH | CAP_SYS_PTRACE;
 /// lookup runs as root (ADR-0007 §3).
 pub const HELPER_ID: u32 = 65534;
 
+/// Exit code of the helper: its own `/proc/self/status` cannot be read.
+pub const EXIT_IDENTITY_UNKNOWN: i32 = 4;
 /// Exit code of the wrapper: the helper program is missing (the start chain is
 /// broken). Distinct from pkexec's 126 (dismissed) and 127 (not authorized).
 pub const EXIT_INSTALL_INCOMPLETE: i32 = 70;

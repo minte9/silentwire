@@ -28,8 +28,8 @@ pub const WRAPPER: &str = "/usr/lib/silentwire/silentwire-helper-start";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// What the window shows about the helper. Messages contain no data from the helper
-/// except, after a failure, the first line of its error output, bounded and escaped
-/// ([`HelperProcess::error_line`]).
+/// except, after a failed start, the first line of the start chain's error output,
+/// bounded and escaped ([`HelperProcess::error_line`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum HelperState {
     /// Not running; only the user's own processes are shown.
@@ -135,7 +135,13 @@ impl HelperSession {
             }
             Ok(None) => {}
             Err(err) => {
-                let details = process.error_line();
+                // Wait for the error line only if the process has exited; a running
+                // one (protocol error) would hold up the collector thread.
+                let exited = matches!(
+                    err,
+                    HelperError::Exited(_) | HelperError::Cancelled | HelperError::NotAuthorized
+                );
+                let details = process.error_line(exited);
                 self.process = None;
                 self.state = HelperState::Ended(start_failed(&err, details));
             }
@@ -152,13 +158,11 @@ impl HelperSession {
         match process.request(REQUEST_TIMEOUT) {
             Ok(system) => Some(system),
             Err(err) => {
-                let details = process.error_line();
+                // No error line here: the kept line is the first of the session and
+                // may be unrelated to a failure much later.
                 self.process = None;
-                self.state = HelperState::Ended(with_details(
-                    format!(
-                        "Showing all processes stopped: {err}. Showing your own processes only."
-                    ),
-                    details,
+                self.state = HelperState::Ended(format!(
+                    "Showing all processes stopped: {err}. Showing your own processes only."
                 ));
                 None
             }
@@ -168,12 +172,11 @@ impl HelperSession {
 
 /// The message for a failed start. `details`: the first error line of the start
 /// chain, if any (already bounded and escaped); it names the cause when one exit
-/// code covers several (pkexec's 127).
+/// code covers several (pkexec's 126 and 127, also used by `sh` when `exec` fails).
 fn start_failed(err: &HelperError, details: Option<String>) -> String {
     let message: String = match err {
-        // The user closed the dialog: nothing to explain.
         HelperError::Cancelled => {
-            return "Administrator access was not granted; showing your own processes only.".into();
+            "Administrator access was not granted; showing your own processes only.".into()
         }
         HelperError::NotAuthorized => "Administrator access was not granted, or pkexec \
              failed; showing your own processes only."
@@ -182,11 +185,14 @@ fn start_failed(err: &HelperError, details: Option<String>) -> String {
              the installed helper is incomplete (reinstall SilentWire). Showing your own \
              processes only."
             .into(),
-        HelperError::Exited(Some(EXIT_DROP_FAILED | EXIT_SELF_CHECK_FAILED)) => {
-            "Could not show all processes: the helper could not drop its administrator \
-             rights safely and stopped. Showing your own processes only."
-                .into()
-        }
+        HelperError::Exited(Some(EXIT_DROP_FAILED)) => "Could not show all processes: the \
+             helper could not drop its administrator rights and stopped. Showing your own \
+             processes only."
+            .into(),
+        HelperError::Exited(Some(EXIT_SELF_CHECK_FAILED)) => "Could not show all processes: \
+             after dropping its administrator rights the helper did not have the expected \
+             restricted rights and stopped. Showing your own processes only."
+            .into(),
         HelperError::Spawn(std::io::ErrorKind::NotFound) => {
             return "Showing all processes is available only in the installed package.".into();
         }
@@ -194,12 +200,8 @@ fn start_failed(err: &HelperError, details: Option<String>) -> String {
             format!("Could not show all processes: {other}. Showing your own processes only.")
         }
     };
-    with_details(message, details)
-}
-
-fn with_details(message: String, details: Option<String>) -> String {
     match details {
-        Some(line) => format!("{message} Details: \"{line}\""),
+        Some(line) => format!("{message} Details: {line}"),
         None => message,
     }
 }
@@ -397,7 +399,7 @@ mod tests {
             ended("echo 'setpriv: libcap-ng is too old for \"all\" caps' >&2; exit 127"),
             HelperState::Ended(
                 "Administrator access was not granted, or pkexec failed; showing your own \
-                 processes only. Details: \"setpriv: libcap-ng is too old for \"all\" caps\""
+                 processes only. Details: setpriv: libcap-ng is too old for \"all\" caps"
                     .into()
             )
         );
@@ -405,34 +407,36 @@ mod tests {
             ended("echo 'silentwire-helper: privilege drop failed at user ID: EPERM' >&2; exit 71"),
             HelperState::Ended(
                 "Could not show all processes: the helper could not drop its administrator \
-                 rights safely and stopped. Showing your own processes only. Details: \
-                 \"silentwire-helper: privilege drop failed at user ID: EPERM\""
+                 rights and stopped. Showing your own processes only. Details: \
+                 silentwire-helper: privilege drop failed at user ID: EPERM"
                     .into()
             )
         );
         let HelperState::Ended(message) = ended("exit 72") else {
             panic!("expected ended")
         };
-        assert!(message.contains("could not drop its administrator rights safely"));
+        assert!(message.contains("did not have the expected restricted rights"));
         assert!(!message.contains("Details"));
         let HelperState::Ended(message) = ended("exit 70") else {
             panic!("expected ended")
         };
         assert!(message.contains("reinstall SilentWire"));
-        // A dismissed dialog needs no details, even if pkexec printed some.
+        // 126 is also what `sh` returns when `exec` fails, so its line is shown too.
         assert_eq!(
             ended("echo 'Request dismissed' >&2; exit 126"),
             HelperState::Ended(
-                "Administrator access was not granted; showing your own processes only.".into()
+                "Administrator access was not granted; showing your own processes only. \
+                 Details: Request dismissed"
+                    .into()
             )
         );
     }
 
     #[test]
-    fn a_helper_failing_mid_session_shows_its_error_line() {
+    fn a_failure_mid_session_shows_no_stale_error_line() {
         let mut session = session(
-            "echo 'SWH3 READY 65534 0000000000080004'; read r; \
-             echo 'silentwire-helper: unexpected input, exiting' >&2; exit 2",
+            "echo 'an unrelated warning at start' >&2; \
+             echo 'SWH3 READY 65534 0000000000080004'; read r; exit 2",
         );
         session.command(HelperCommand::Start);
         poll_until_settled(&mut session);
@@ -441,10 +445,27 @@ mod tests {
             *session.state(),
             HelperState::Ended(
                 "Showing all processes stopped: the helper exited (code 2). Showing your own \
-                 processes only. Details: \"silentwire-helper: unexpected input, exiting\""
+                 processes only."
                     .into()
             )
         );
+    }
+
+    #[test]
+    fn a_protocol_error_at_start_does_not_wait_for_an_error_line() {
+        let mut session = session("echo 'garbage'; sleep 5");
+        session.command(HelperCommand::Start);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while *session.state() == HelperState::Starting && Instant::now() < deadline {
+            let started = Instant::now();
+            session.poll();
+            assert!(
+                started.elapsed() < Duration::from_millis(300),
+                "poll blocked"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(session.state(), HelperState::Ended(_)));
     }
 
     #[test]

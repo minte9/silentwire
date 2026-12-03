@@ -1,6 +1,6 @@
 # ADR-0007 — On-Demand Privileged Helper for Process Attribution
 
-**Status:** Accepted (2026-11-28, D58)
+**Status:** Accepted (2026-11-28, D58); amended 2026-12-03 (D95: privilege drop inside the helper)
 **Date:** 2026-11-28
 **Amends:** ADR-0001 (unprivileged monitoring), ADR-0005 (package contents)
 **Requirement:** FR-004
@@ -31,13 +31,15 @@ Options considered:
    `silentwire-helper`, no GUI dependency, `forbid(unsafe_code)`). It reuses the
    core's process scanner (`/proc/<pid>/fd`, `comm`, `exe`, PID-reuse guard) and does
    nothing else: no network, no files written, no external commands, no arguments.
-   *Amended (D95):* `rustix` is allowed as the helper's only third-party crate, for
-   the system calls of the privilege drop (§3); `forbid(unsafe_code)` stays.
+   *Amended (D95):* the helper's only third-party code is `rustix` and its
+   dependencies `bitflags` and `linux-raw-sys`, for the system calls of the privilege
+   drop (§3a). `forbid(unsafe_code)` stays for SilentWire's crates; `rustix` and
+   `linux-raw-sys` contain `unsafe` system call code.
 2. **Started only on explicit user request** from the window ("Show all processes…"),
    via `pkexec`, which shows the system's administrator password prompt. If the
    password is not given, nothing changes.
 3. **Least privilege inside the helper session.** `pkexec` starts a fixed wrapper
-   that uses `setpriv` to run the helper as user `nobody` with exactly two
+   that *(until 0.6.2; superseded by §3a, D95)* uses `setpriv` to run the helper as user `nobody` with exactly two
    capabilities, an empty bounding set otherwise, no supplementary groups and
    `no_new_privs`. Both capabilities are required by the kernel:
    `CAP_DAC_READ_SEARCH` to list another user's `/proc/<pid>/fd` directory (mode
@@ -48,24 +50,27 @@ Options considered:
    ptrace checks for every process, including root daemons, so code running in the
    helper could write into their memory and run as root; `CAP_DAC_READ_SEARCH`
    allows reading any file. `no_new_privs` and the bounding set do not prevent this.
-   **Amended 2026-12-03 (D95): the helper drops its own privileges instead of
-   `setpriv`.** `setpriv` 2.34 (Ubuntu 20.04) refuses `-all` when the kernel has more
-   capabilities than its `libcap-ng` 0.7.9 knows (HWE kernel 5.15: 41), so the helper
-   never started there. Now pkexec runs the wrapper, which runs the helper as root;
-   before reading any input the helper clears the bounding set up to the running
-   kernel's `cap_last_cap` (except the two capabilities), switches to 65534 with
-   keep-capabilities, sets permitted and effective to the two capabilities and
-   inheritable and ambient to empty (no `exec` follows, so they are not needed), sets
-   `no_new_privs`, and verifies all of it from `/proc/self/status` with the same rule
-   the window uses; any failure exits (71 drop, 72 check) before any output. The
-   result is the identity above, with stricter inheritable and ambient sets. Root
-   runs only process start-up and these calls; pkexec clears the environment.
    The original text ("cannot write root-owned files or gain further rights") was
    wrong. The protection is therefore the helper's minimal attack surface: safe Rust
-   (`forbid(unsafe_code)`), no third-party code, no input besides a one-byte request,
+   (`forbid(unsafe_code)`), no third-party code (since D95: only `rustix` and its
+   dependencies, for the privilege drop, §1), no input besides a one-byte request,
    bounded parsing of `/proc` data, and running only while the user wants it. A
    seccomp filter could remove the write paths but needs a dependency or `unsafe`
    code (not done; would need approval).
+3a. **Privilege drop inside the helper (amended 2026-12-03, D95).** `setpriv` 2.34
+   (Ubuntu 20.04) refuses `-all` when the kernel has more capabilities than its
+   `libcap-ng` 0.7.9 knows (HWE kernel 5.15: 41), so the helper never started there.
+   Now pkexec runs the wrapper, which runs the helper as root. Before reading any
+   input, the helper checks that it is single-threaded, clears the bounding set up
+   to the running kernel's `cap_last_cap` (except the two capabilities), switches to
+   65534 with keep-capabilities and no supplementary groups, sets permitted and
+   effective to the two capabilities and inheritable and ambient to empty (no `exec`
+   follows, so they are not needed), sets `no_new_privs` and makes itself not
+   dumpable. It then verifies the result from `/proc/self/status` with the same rule
+   the window uses. Any failure exits before any protocol output (71 drop, 72 check;
+   one line on standard error names the step). The result is the identity of §3,
+   with stricter inheritable and ambient sets. As root, only process start-up and
+   these calls run; pkexec clears the environment.
 4. **Pipe protocol, request/response.** The window writes the single line `S` to the
    helper's standard input once per refresh; the helper answers with one snapshot of
    "socket inode → PID, name, executable path" lines, names and paths hex-encoded,
@@ -100,7 +105,9 @@ Options considered:
   namespaces (containers).
 - Each start requires the administrator password (polkit `auth_admin`, D58).
 - New attack surface is limited to: the helper's `/proc` parsing (same code as today),
-  the fixed wrapper, and the window's parser of the helper's output. A dedicated
+  the fixed wrapper, the window's parser of the helper's output, and since D95 the
+  privilege drop (runs as root, reads no input) and the window's reader of the
+  start chain's first error line (bounded, escaped). A dedicated
   security review is required.
 - Works only with the installed package (the polkit policy names the installed path);
   in development builds the button explains this.

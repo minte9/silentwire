@@ -9,7 +9,8 @@ publish.workspace = true
 
 [dependencies]
 silentwire-core = { path = "../silentwire-core" }
-# Client for the privileged helper (FR-004, ADR-0007); no third-party dependencies.
+# Client for the privileged helper (FR-004, ADR-0007); brings only rustix (D95),
+# already part of the GUI dependency tree.
 silentwire-helper = { path = "../silentwire-helper" }
 # GUI dependencies are confined to this crate (ADR-0003, D36). Features: OpenGL
 # renderer, X11 only, bundled fonts; no accessibility support (D37).

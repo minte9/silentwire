@@ -117,7 +117,8 @@ the milestone that first needs them.
 
 ## 5. Installation Test (Debian package)
 
-Run on the reference machine after every package build intended for use (M6). The
+Run on the reference machine after every package build intended for use (M6); for
+privileged changes, on every system of the kernel test matrix (§5.4). The
 `sudo` commands are run by the Product Owner (D53). Record the results in the
 milestone completion report.
 
@@ -128,7 +129,7 @@ record (D95):
 
 ```bash
 lsb_release -ds; uname -r; cat /proc/sys/kernel/cap_last_cap
-dpkg-query -W -f='${Package} ${Version}\n' libcap-ng0 policykit-1 pkexec 2>/dev/null
+dpkg-query -W -f='${Package} ${Version}\n' policykit-1 pkexec 2>/dev/null
 ```
 
 A result is valid for the recorded system only. One passing machine does not show

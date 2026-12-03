@@ -114,8 +114,9 @@ Order (each step fails closed: any error means exit before any output):
 
 **Why per-thread calls are safe here:** `rustix` makes the raw system calls, which
 change only the calling thread. The drop runs at the start of `main`, before any
-thread exists; the helper is single-threaded throughout (checked by a test that reads
-`Threads:` in `/proc/self/status` after the drop).
+thread exists; step 0 refuses a process with more than one thread (unit test with
+a second live thread). *Corrected:* no automated test runs the real drop as root;
+the privileged check in §4 is required in the completion report.
 
 **Stricter than today:** there is no `exec` after the drop, so the inheritable and
 ambient sets can be empty. Today `setpriv` must put both capabilities there to keep
@@ -260,3 +261,31 @@ build.
 | 4 | ADR-0007 §3 amendment (drop inside the helper, inheritable/ambient now empty) and §1 wording (`rustix` only) | Approve |
 | 5 | Version 0.6.3 and a package build after the reviews | Approve |
 | 6 | Branch `fix-helper-privilege-drop` from `master`. The uncommitted changes to `Cargo.lock` and `README.md` on `master` are yours: commit, stash, or leave them? | Your choice; I won't touch them |
+
+## 9. Implementation Notes and Review Changes (D96)
+
+Deviations from the text above, made during implementation and after the reviews
+(architecture, code, security: no Critical or High findings):
+
+- Module `privileges.rs` instead of `drop.rs` (`drop` would shadow the prelude
+  function). The root start path is `drop_and_verify`, testable with injected steps.
+- Bounding set first (§3.2, corrected), step 0 thread check.
+- **Not dumpable (security review):** after the user switch the kernel resets the
+  dumpable flag to `fs.suid_dumpable` (2 on Ubuntu with apport), and a pipe core
+  handler does not honour `ulimit -c 0`. The drop now sets "not dumpable" and the
+  self-check requires it. Needs `rustix`'s `process` feature in addition to
+  `thread` (same crate and version, nothing downloaded).
+- **Third-party code:** `rustix` brings `bitflags` and `linux-raw-sys`; the documents,
+  ADR-0007 and the package's `copyright` comment name all three. Their licence texts
+  are covered because `silentwire` depends on the helper library (the licence
+  generator follows `cargo tree -p silentwire`).
+- **Error line (§3.5):** shown only for a failed start (before the start message), not
+  for failures later in the session, where the session's first line may be unrelated;
+  waited for only if the process has exited, so a running helper never holds up the
+  collector thread; at most 200 bytes read and at most 300 characters after escaping;
+  shown without quotes (`Details: …`). Exit code 126 also shows it, because `sh`
+  returns 126/127 when `exec` fails.
+- **Messages (§3.4):** 71 and 72 have separate fixed texts; the step or field is in
+  the error line.
+- `EXIT_IDENTITY_UNKNOWN` (4) named; `ERROR_LINE_WAIT` separate from `EXIT_WAIT`.
+- §6.1: `util-linux` and `libcap-ng0` are no longer recorded (no longer used).

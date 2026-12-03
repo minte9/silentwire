@@ -3,7 +3,7 @@
 //! Started by the window through `pkexec` and the wrapper
 //! `/usr/lib/silentwire/silentwire-helper-start`, so it begins as root. Before
 //! anything else it drops to user `nobody` with only `CAP_DAC_READ_SEARCH` and
-//! `CAP_SYS_PTRACE` and verifies the result (D95); started as a normal user
+//! `CAP_SYS_PTRACE`, not dumpable, and verifies the result (D95); started as a normal user
 //! (development, tests) it skips that and runs with that user's rights. It reads
 //! `/proc` and nothing else: no network, no files written, no external commands, no
 //! arguments, no environment. It answers each `S` request on standard input with one
@@ -15,10 +15,8 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use silentwire_core::helper_protocol::{
-    EXIT_DROP_FAILED, EXIT_SELF_CHECK_FAILED, Ready, check_helper_status, ready_from_status,
-};
-use silentwire_helper::privileges::drop_privileges;
+use silentwire_core::helper_protocol::{EXIT_IDENTITY_UNKNOWN, ready_from_status};
+use silentwire_helper::privileges::{drop_and_verify, drop_privileges, not_dumpable};
 use silentwire_helper::serve::{End, serve};
 
 fn own_status() -> Option<String> {
@@ -32,24 +30,15 @@ fn exit(code: i32) -> ExitCode {
 fn main() -> ExitCode {
     let Some(identity) = own_status().and_then(|status| ready_from_status(&status)) else {
         eprintln!("silentwire-helper: cannot read /proc/self/status");
-        return ExitCode::from(4);
+        return exit(EXIT_IDENTITY_UNKNOWN);
     };
-    let identity: Ready = if identity.uid == 0 {
+    let identity = if identity.uid == 0 {
         // Started as root by pkexec: drop first, before reading any input.
-        if let Err(err) = drop_privileges() {
-            eprintln!("silentwire-helper: {err}");
-            return exit(EXIT_DROP_FAILED);
-        }
-        let status = own_status().unwrap_or_default();
-        if let Err(problem) = check_helper_status(&status) {
-            eprintln!("silentwire-helper: self-check after the privilege drop failed: {problem}");
-            return exit(EXIT_SELF_CHECK_FAILED);
-        }
-        match ready_from_status(&status) {
-            Some(identity) => identity,
-            None => {
-                eprintln!("silentwire-helper: cannot read /proc/self/status");
-                return ExitCode::from(4);
+        match drop_and_verify(drop_privileges, own_status, not_dumpable) {
+            Ok(identity) => identity,
+            Err((code, message)) => {
+                eprintln!("silentwire-helper: {message}");
+                return exit(code);
             }
         }
     } else {
@@ -78,7 +67,7 @@ fn main() -> ExitCode {
         }
         End::IdentityUnknown => {
             eprintln!("silentwire-helper: cannot read /proc/self/status");
-            ExitCode::from(4)
+            exit(EXIT_IDENTITY_UNKNOWN)
         }
     }
 }
